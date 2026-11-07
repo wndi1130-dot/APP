@@ -268,13 +268,13 @@ func _clothes_cell(game: FieldGame, cell: Vector2i, tag: String) -> void:
 
 
 ## Rows drawn on the ground now, counted the same way in both versions: every
-## drawn thing lays one rim quad (six vertices) on its floor's Rim mesh, whatever
+## drawn thing lays one rim quad (six vertices) on its chunk's Rim mesh, whatever
 ## its own shape. A thing left undrawn (a fourth on a cell, or no clear room)
 ## adds none.
 static func _drawn_rows(game: FieldGame) -> int:
 	var rim_vertices: int = 0
-	for level: Variant in game.view.ground_nodes:
-		var rim := (game.view.ground_nodes[level] as Node).get_node_or_null("Rim") as MeshInstance3D
+	for key: Vector3i in game.view.ground_chunk_nodes:
+		var rim := (game.view.ground_chunk_nodes[key] as Node).get_node_or_null("Rim") as MeshInstance3D
 		if rim != null:
 			rim_vertices += _vertices(rim.mesh).size()
 	return floori(float(rim_vertices) / 6.0)
@@ -352,13 +352,13 @@ func _save_crop(game: FieldGame, image: Image, cell: Vector2i, filename: String)
 
 static func _ground_shape_hashes(game: FieldGame) -> Dictionary:
 	var hashes: Dictionary = {}
-	for level: Variant in game.view.ground_nodes:
-		var node: MeshInstance3D = game.view.ground_nodes[level]
+	for key: Vector3i in game.view.ground_chunk_nodes:
+		var node: MeshInstance3D = game.view.ground_chunk_nodes[key]
 		var surfaces: Array[int] = []
 		if node.mesh != null:
 			for surface: int in node.mesh.get_surface_count():
 				surfaces.append(node.mesh.surface_get_arrays(surface).hash())
-		hashes[level] = surfaces
+		hashes[key] = surfaces
 	return hashes
 
 
@@ -492,17 +492,59 @@ static func median(values: Array[float]) -> float:
 	return sorted[middle] if sorted.size() % 2 == 1 else (sorted[middle - 1] + sorted[middle]) * 0.5
 
 
-## Read only common mesh APIs; retain both vertex streams and their transforms.
-func _ground_geometry(game: FieldGame) -> Dictionary:
+## Count actual meshes by floor; measured row sizes restore the final row order.
+func _ground_geometry(game: FieldGame, row_counts: Array = []) -> Dictionary:
 	var result: Dictionary = {}
-	for level: Variant in game.view.ground_nodes:
-		var node: MeshInstance3D = game.view.ground_nodes[level]
+	var chunks: Dictionary = {}
+	for key: Vector3i in game.view.ground_chunk_nodes:
+		var node: MeshInstance3D = game.view.ground_chunk_nodes[key]
 		var rim := node.get_node_or_null("Rim") as MeshInstance3D
 		if rim == null:
-			_fail("missing Rim mesh at level " + str(level))
+			_fail("missing Rim mesh in chunk " + str(key))
 			return {}
-		result[level] = {"body": _vertices(node.mesh), "rim": _vertices(rim.mesh),
-			"body_transform": node.global_transform, "rim_transform": rim.global_transform}
+		# World streams retain every chunk's own transform when floors are merged.
+		var body: PackedVector3Array = node.global_transform * _vertices(node.mesh)
+		var border: PackedVector3Array = rim.global_transform * _vertices(rim.mesh)
+		chunks[key] = {"body": body, "rim": border}
+		if not result.has(key.z):
+			result[key.z] = {"body": PackedVector3Array(), "rim": PackedVector3Array(),
+				"body_transform": Transform3D.IDENTITY, "rim_transform": Transform3D.IDENTITY}
+		if row_counts.is_empty():
+			(result[key.z]["body"] as PackedVector3Array).append_array(body)
+			(result[key.z]["rim"] as PackedVector3Array).append_array(border)
+	if row_counts.is_empty():
+		return result
+	var offsets: Dictionary = {}
+	for index: int in row_counts.size():
+		for level: Variant in row_counts[index]:
+			var count: Vector2i = row_counts[index][level]
+			if count == Vector2i.ZERO:
+				continue
+			# Placement only selects the chunk; sizes came from actual mesh deltas.
+			var drawn: Dictionary = game.view._drawn_ground.get(index, {})
+			if drawn.is_empty() or int(drawn["lv"]) != int(level):
+				_fail("missing final ground row " + str(index))
+				return {}
+			var cell: Vector2i = FieldGrid.cell_of(drawn["at"])
+			var span: int = int(game.view.GROUND_CHUNK)
+			var key := Vector3i(floori(float(cell.x) / span), floori(float(cell.y) / span), int(level))
+			if not chunks.has(key):
+				_fail("missing final chunk " + str(key))
+				return {}
+			var offset: Vector2i = offsets.get(key, Vector2i.ZERO)
+			var body: PackedVector3Array = chunks[key]["body"]
+			var border: PackedVector3Array = chunks[key]["rim"]
+			if count.x < 0 or count.y < 0 or offset.x + count.x > body.size() or offset.y + count.y > border.size():
+				_fail("final chunk is shorter than measured rows: " + str(key))
+				return {}
+			(result[level]["body"] as PackedVector3Array).append_array(body.slice(offset.x, offset.x + count.x))
+			(result[level]["rim"] as PackedVector3Array).append_array(border.slice(offset.y, offset.y + count.y))
+			offsets[key] = offset + count
+	for key: Vector3i in chunks:
+		var used: Vector2i = offsets.get(key, Vector2i.ZERO)
+		if used != Vector2i((chunks[key]["body"] as PackedVector3Array).size(), (chunks[key]["rim"] as PackedVector3Array).size()):
+			_fail("unassigned final chunk vertices: " + str(key))
+			return {}
 	return result
 
 
@@ -591,7 +633,7 @@ func _item_polygons(game: FieldGame, rows: Array[Dictionary], image_size: Vector
 		return {}
 	var rebuild: Dictionary = _rebuild_times(game, rows)
 	var update_ms: float = rebuild["median_ms"]
-	var final_geometry: Dictionary = _ground_geometry(game)
+	var final_geometry: Dictionary = _ground_geometry(game, counts)
 	if _failed:
 		return {}
 	var final_levels: Dictionary = previous.duplicate()
@@ -986,9 +1028,17 @@ static func _overlaps(boxes: Array[Rect2i]) -> Array:
 
 func _metrics(game: FieldGame, update_ms: float, samples_ms: Array) -> Dictionary:
 	var floors: Dictionary = {}
-	for level: Variant in game.view.ground_nodes:
-		var node: MeshInstance3D = game.view.ground_nodes[level]
-		floors[str(level)] = {"items": _mesh_counts(node.mesh), "rim": _mesh_counts((node.get_node("Rim") as MeshInstance3D).mesh), "children": node.get_child_count()}
+	for key: Vector3i in game.view.ground_chunk_nodes:
+		var node: MeshInstance3D = game.view.ground_chunk_nodes[key]
+		var level: String = str(key.z)
+		if not floors.has(level):
+			floors[level] = {"items": {"vertices": 0, "triangles": 0, "surfaces": 0},
+				"rim": {"vertices": 0, "triangles": 0, "surfaces": 0}, "children": 0}
+		var counts: Dictionary = {"items": _mesh_counts(node.mesh), "rim": _mesh_counts((node.get_node("Rim") as MeshInstance3D).mesh)}
+		for kind: String in counts:
+			for metric: String in counts[kind]:
+				floors[level][kind][metric] += counts[kind][metric]
+		floors[level]["children"] += node.get_child_count()
 	return {
 		"draw_calls": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
 		"primitives": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME),

@@ -848,20 +848,19 @@ func test_a_thing_put_down_shows_on_the_map_and_goes_when_picked_up() -> void:
 	game.set_process(false)
 	var p = game.player
 	game._update_zone(0.1)
-	assert_false(game.view.ground_nodes.has(0) and game.view.ground_nodes[0].mesh != null, "nothing lies there yet")
+	assert_true(game.view.ground_chunk_nodes.is_empty(), "nothing lies there yet")
 	game.ground_items.append({"pos": p.position + Vector3(0.4, 0, 0.4), "id": "plank", "n": 1})
 	game._update_zone(0.1)
-	assert_true(game.view.ground_nodes.has(0))
-	assert_not_null(game.view.ground_nodes[0].mesh, "a plank put down is seen where it lies")
-	assert_not_null((game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh, "on its dark rim")
+	assert_eq(game.view.ground_chunk_nodes.size(), 1)
+	assert_not_null(game.view.ground_chunk_nodes.values()[0].mesh, "a plank put down is seen where it lies")
+	assert_not_null((game.view.ground_chunk_nodes.values()[0].get_node("Rim") as MeshInstance3D).mesh, "on its dark rim")
 	var sky := MapView.sky_alpha(game.view.grid, FieldGrid.cell_of(p.position + Vector3(0.4, 0, 0.4)))
-	var rim_mesh: Mesh = (game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh
+	var rim_mesh: Mesh = (game.view.ground_chunk_nodes.values()[0].get_node("Rim") as MeshInstance3D).mesh
 	for c: Color in rim_mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]:
 		assert_eq(c.a, sky, "open to the sky or under a roof, as the floor it lies on")
 	game.ground_items.clear()
 	game._update_zone(0.1)
-	assert_null(game.view.ground_nodes[0].mesh, "picked up, it is gone")
-	assert_null((game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh, "its rim with it")
+	assert_true(game.view.ground_chunk_nodes.is_empty(), "picked up, its body and rim are gone")
 
 
 func test_the_map_draws_each_rim_as_dark_as_its_width() -> void:
@@ -873,7 +872,7 @@ func test_the_map_draws_each_rim_as_dark_as_its_width() -> void:
 	var at: Vector3 = game.player.position + Vector3(0.4, 0, 0.4)
 	game.ground_items.append({"pos": at, "id": "plank", "n": 1})
 	game._update_zone(0.1)
-	var rim_node := game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D
+	var rim_node := game.view.ground_chunk_nodes.values()[0].get_node("Rim") as MeshInstance3D
 	for c: Color in rim_node.mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]:
 		assert_almost_eq(c.b, GroundLook.GROUND_RIM_STRENGTH, COLOUR_STEP, "alone: full width, ground strength")
 	# Three on one cell: the spread lays them close, so some rims narrow.

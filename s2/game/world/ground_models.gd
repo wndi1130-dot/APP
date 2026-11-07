@@ -1,7 +1,8 @@
 extends RefCounted
 ## Read and validate once per name (misses included); cache its triangles as
 ## plain unindexed arrays. No builders, nodes or materials are loaded at runtime.
-## A floor still has one opaque draw surface: a Batch gathers each thing's arrays,
+## Each 16-cell chunk has one opaque surface, rebuilt only when changed.
+## A Batch gathers each thing's arrays,
 ## turned and moved whole in native code (Transform3D * PackedVector3Array), and
 ## commit() makes the one mesh. No SurfaceTool and no per-vertex GDScript on a
 ## rebuild — 11-07 with SurfaceTool.append_from a floor of 17 things took 30-38 ms

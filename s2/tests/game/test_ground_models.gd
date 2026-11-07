@@ -177,19 +177,19 @@ func test_each_floor_has_one_mesh_and_one_rim_and_unchanged_list_keeps_them() ->
 		{"id": "knife", "n": 1, "pos": Vector3(2.5, 3, 2.5)},
 	]
 	view.update_ground(items)
-	assert_eq(view.ground_nodes.size(), 2)
+	assert_eq(view.ground_chunk_nodes.size(), 2)
 	for level: int in [0, 1]:
-		var node: MeshInstance3D = view.ground_nodes[level]
+		var node: MeshInstance3D = view.ground_chunk_nodes[Vector3i(0, 0, level)]
 		assert_eq((view.level_roots[level] as Node3D).get_child_count(), 1)
 		assert_eq(node.get_child_count(), 1)
 		assert_eq(node.mesh.get_surface_count(), 1)
 		assert_not_null((node.get_node("Rim") as MeshInstance3D).mesh)
-	var mesh_before: Mesh = view.ground_nodes[0].mesh
-	var rim_before: Mesh = (view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh
+	var mesh_before: Mesh = view.ground_chunk_nodes[Vector3i(0, 0, 0)].mesh
+	var rim_before: Mesh = (view.ground_chunk_nodes[Vector3i(0, 0, 0)].get_node("Rim") as MeshInstance3D).mesh
 	assert_eq(mesh_before.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size(), (12 + 1) * 3)
 	view.update_ground(items.duplicate(true))
-	assert_eq(view.ground_nodes[0].mesh, mesh_before)
-	assert_eq((view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh, rim_before)
+	assert_eq(view.ground_chunk_nodes[Vector3i(0, 0, 0)].mesh, mesh_before)
+	assert_eq((view.ground_chunk_nodes[Vector3i(0, 0, 0)].get_node("Rim") as MeshInstance3D).mesh, rim_before)
 	view.update_ground([])
-	assert_null(view.ground_nodes[0].mesh)
-	assert_null((view.ground_nodes[1].get_node("Rim") as MeshInstance3D).mesh)
+	assert_false(view.ground_chunk_nodes.has(Vector3i(0, 0, 0)), "empty lower chunk removes its body")
+	assert_false(view.ground_chunk_nodes.has(Vector3i(0, 0, 1)), "empty upper chunk removes its rim too")

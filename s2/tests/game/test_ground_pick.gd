@@ -29,7 +29,7 @@ func before_each() -> void:
 
 
 func test_ground_rims_use_their_own_shared_material_and_keep_contact_users() -> void:
-	var rim := game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D
+	var rim := game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].get_node("Rim") as MeshInstance3D
 	var material := rim.material_override as ShaderMaterial
 	assert_not_null(material)
 	if material == null:
@@ -56,7 +56,7 @@ func test_ground_rims_use_their_own_shared_material_and_keep_contact_users() -> 
 	if prop_shade != null:
 		assert_true(is_same(prop_shade.material_override, contacts[1]), "props still draw with contact shade")
 	for lv: int in [0, 1]:
-		var node := game.view.ground_nodes[lv].get_node("Rim") as MeshInstance3D
+		var node := game.view.ground_chunk_nodes[Vector3i(3, 0, lv)].get_node("Rim") as MeshInstance3D
 		assert_true(is_same(node.material_override, material), "one material across floors and rebuilds")
 	for i: int in contacts.size():
 		assert_true(is_same(contacts[i], game.view._contact_material(["rim", "prop", "box"][i])))
@@ -209,14 +209,14 @@ func test_tap_drawn_position_keeps_item_number_and_row_identity() -> void:
 func test_same_list_rebuilds_after_furniture_blocks_a_watched_cell() -> void:
 	game.ground_items.assign([{"pos": item_at + Vector3(0.4, 0, 0), "id": "no_art_550"}])
 	game.view.update_ground(game.ground_items)
-	var old_mesh: Mesh = game.view.ground_nodes[0].mesh
+	var old_mesh: Mesh = game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh
 	var sig: int = game.ground_items.hash()
 	var c := FieldGrid.cell_of(game.ground_items[0]["pos"])
 	game.view.grid.set_solid(c, FieldGrid.Solid.LOW)
 	game.view.grid.refresh_cell(c)
 	var drawn: Dictionary = game.view.drawn_ground(game.ground_items)
 	assert_eq(game.ground_items.hash(), sig)
-	assert_false(is_same(old_mesh, game.view.ground_nodes[0].mesh))
+	assert_false(is_same(old_mesh, game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh))
 	assert_eq(drawn.size(), 1)
 	var piece: Dictionary = drawn[0]
 	assert_gte(GroundLook.footprint_gap(Vector2(piece["at"].x, piece["at"].z), Vector2(piece["size"].x, piece["size"].z), piece["yaw"], Vector2(c.x + 0.5, c.y + 0.5), Vector2.ONE, 0.0), -0.000001)
@@ -227,22 +227,22 @@ func test_same_list_rebuilds_after_furniture_blocks_a_watched_cell() -> void:
 
 
 func test_unrelated_revision_reuses_mesh_and_list_change_still_rebuilds() -> void:
-	var mesh: Mesh = game.view.ground_nodes[0].mesh
+	var mesh: Mesh = game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh
 	game.view.update_ground(game.ground_items)
-	assert_true(is_same(mesh, game.view.ground_nodes[0].mesh))
+	assert_true(is_same(mesh, game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh))
 	game.view.grid.set_solid(Vector2i(1, 1), FieldGrid.Solid.LOW)
 	game.view.grid.refresh_cell(Vector2i(1, 1))
 	game.view.update_ground(game.ground_items)
-	assert_true(is_same(mesh, game.view.ground_nodes[0].mesh), "unwatched changes do not rebuild")
+	assert_true(is_same(mesh, game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh), "unwatched changes do not rebuild")
 	var c := FieldGrid.cell_of(item_at)
 	game.view.grid.refresh_cell(c)
 	game.view.update_ground(game.ground_items)
-	assert_true(is_same(mesh, game.view.ground_nodes[0].mesh), "unchanged blocking does not rebuild")
+	assert_true(is_same(mesh, game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh), "unchanged blocking does not rebuild")
 	assert_eq(game.view._ground_revisions[0], game.view.grid.revision)
 	var revision: int = game.view.grid.revision
 	game.ground_items.remove_at(2)
 	assert_eq(game.view.drawn_ground(game.ground_items).size(), 2)
-	assert_false(is_same(mesh, game.view.ground_nodes[0].mesh))
+	assert_false(is_same(mesh, game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh))
 	assert_eq(game.view.grid.revision, revision)
 
 
@@ -252,30 +252,28 @@ func test_partial_root_removal_and_return_refresh_the_same_list() -> void:
 	assert_true(game.view.drawn_ground(game.ground_items).has(3))
 	game.view.level_roots.erase(2)
 	assert_false(game.view.drawn_ground(game.ground_items).has(3))
-	assert_null(game.view.ground_nodes[2].mesh)
+	assert_false(game.view.ground_chunk_nodes.has(Vector3i(3, 0, 2)))
 	game.view.level_roots[2] = upper
 	assert_true(game.view.drawn_ground(game.ground_items).has(3))
-	assert_not_null(game.view.ground_nodes[2].mesh)
+	assert_not_null(game.view.ground_chunk_nodes[Vector3i(3, 0, 2)].mesh)
 
 
 func test_cleared_roots_clear_body_and_rim_on_every_floor() -> void:
 	_visible_root(2)
 	game.ground_items.append({"pos": item_at + Vector3(0, 6, 0), "id": "no_art_550"})
 	assert_eq(game.view.drawn_ground(game.ground_items).size(), 4)
-	for lv in game.view.ground_nodes:
-		assert_not_null(game.view.ground_nodes[lv].mesh)
-		assert_not_null((game.view.ground_nodes[lv].get_node("Rim") as MeshInstance3D).mesh)
+	for key: Vector3i in game.view.ground_chunk_nodes:
+		assert_not_null(game.view.ground_chunk_nodes[key].mesh)
+		assert_not_null((game.view.ground_chunk_nodes[key].get_node("Rim") as MeshInstance3D).mesh)
 	game.view.level_roots.clear()
 	game.view.update_ground(game.ground_items)
 	assert_true(game.view._drawn_ground.is_empty())
-	for lv in game.view.ground_nodes:
-		assert_null(game.view.ground_nodes[lv].mesh, "no body remains without roots")
-		assert_null((game.view.ground_nodes[lv].get_node("Rim") as MeshInstance3D).mesh, "no rim remains without roots")
+	assert_true(game.view.ground_chunk_nodes.is_empty(), "no body or rim remains without roots")
 
 
 func test_same_floor_root_replacement_moves_existing_ground_node() -> void:
 	var old_root: Node3D = game.view.level_roots[0]
-	var node: MeshInstance3D = game.view.ground_nodes[0]
+	var node: MeshInstance3D = game.view.ground_chunk_nodes[Vector3i(3, 0, 0)]
 	var local_transform: Transform3D = node.transform
 	var replacement := Node3D.new()
 	# The game owns both roots; its autofree also cleans up the replacement.
@@ -283,7 +281,7 @@ func test_same_floor_root_replacement_moves_existing_ground_node() -> void:
 	replacement.position = Vector3(7, 0, 5)
 	game.view.level_roots[0] = replacement
 	game.view.update_ground(game.ground_items)
-	assert_true(is_same(game.view.ground_nodes[0], node), "reuse the live node")
+	assert_true(is_same(game.view.ground_chunk_nodes[Vector3i(3, 0, 0)], node), "reuse the live node")
 	assert_eq(node.get_parent(), replacement)
 	assert_false(old_root.get_children().has(node), "old root no longer owns the ground node")
 	assert_eq(node.transform, local_transform, "reparent keeps floor-local geometry")
@@ -302,7 +300,7 @@ func test_freed_root_replacement_recreates_ground_node() -> void:
 	var old_root := _visible_root(2)
 	game.ground_items.append({"pos": item_at + Vector3(0, 6, 0), "id": "no_art_550"})
 	assert_true(game.view.drawn_ground(game.ground_items).has(3))
-	var old_node: MeshInstance3D = game.view.ground_nodes[2]
+	var old_node: MeshInstance3D = game.view.ground_chunk_nodes[Vector3i(3, 0, 2)]
 	var old_id: int = old_node.get_instance_id()
 	old_root.free()
 	assert_false(is_instance_valid(old_node))
@@ -310,10 +308,10 @@ func test_freed_root_replacement_recreates_ground_node() -> void:
 	game.view.add_child(replacement)
 	game.view.level_roots[2] = replacement
 	game.view.update_ground(game.ground_items)
-	assert_true(is_instance_valid(game.view.ground_nodes.get(2)), "replace the freed cached node")
-	if not is_instance_valid(game.view.ground_nodes.get(2)):
+	assert_true(is_instance_valid(game.view.ground_chunk_nodes.get(Vector3i(3, 0, 2))), "replace the freed cached node")
+	if not is_instance_valid(game.view.ground_chunk_nodes.get(Vector3i(3, 0, 2))):
 		return
-	var node: MeshInstance3D = game.view.ground_nodes[2]
+	var node: MeshInstance3D = game.view.ground_chunk_nodes[Vector3i(3, 0, 2)]
 	assert_ne(node.get_instance_id(), old_id)
 	assert_eq(node.get_parent(), replacement)
 	assert_not_null(node.mesh)
@@ -331,12 +329,12 @@ func test_freed_root_entry_skips_floor_and_prunes_ground_node() -> void:
 	assert_true(game.view.drawn_ground(game.ground_items).has(3))
 	upper.free()
 	game.view.update_ground(game.ground_items)
-	assert_false(game.view.ground_nodes.has(2), "freed node leaves the cache")
+	assert_false(game.view.ground_chunk_nodes.has(Vector3i(3, 0, 2)), "freed node leaves the cache")
 	var drawn: Dictionary = game.view.drawn_ground(game.ground_items)
 	assert_eq(drawn.size(), 3)
 	assert_false(drawn.has(3), "a freed root cannot own a drawn piece")
-	assert_not_null(game.view.ground_nodes[0].mesh)
-	assert_not_null((game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh)
+	assert_not_null(game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh)
+	assert_not_null((game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].get_node("Rim") as MeshInstance3D).mesh)
 
 
 func test_cleared_roots_prune_freed_nodes_and_clear_surviving_meshes() -> void:
@@ -346,10 +344,9 @@ func test_cleared_roots_prune_freed_nodes_and_clear_surviving_meshes() -> void:
 	upper.free()
 	game.view.level_roots.clear()
 	game.view.update_ground(game.ground_items)
-	assert_false(game.view.ground_nodes.has(2))
+	assert_false(game.view.ground_chunk_nodes.has(Vector3i(3, 0, 2)))
 	assert_true(game.view._drawn_ground.is_empty())
-	assert_null(game.view.ground_nodes[0].mesh)
-	assert_null((game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh)
+	assert_true(game.view.ground_chunk_nodes.is_empty(), "no surviving body or rim without roots")
 
 
 func test_missing_grid_and_replacement_at_the_same_revision() -> void:
@@ -360,12 +357,12 @@ func test_missing_grid_and_replacement_at_the_same_revision() -> void:
 	var empty := FieldGrid.new(64, 16)
 	game.view.grid = empty
 	game.view.update_ground(game.ground_items)
-	var mesh: Mesh = game.view.ground_nodes[0].mesh
+	var mesh: Mesh = game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh
 	var replacement := FieldGrid.new(64, 16)
 	var c := FieldGrid.cell_of(game.ground_items[0]["pos"])
 	replacement.set_solid(c, FieldGrid.Solid.LOW)
 	assert_eq(empty.revision, replacement.revision)
 	game.view.grid = replacement
 	var drawn: Dictionary = game.view.drawn_ground(game.ground_items)
-	assert_false(is_same(mesh, game.view.ground_nodes[0].mesh), "grid identity also invalidates watched cells")
+	assert_false(is_same(mesh, game.view.ground_chunk_nodes[Vector3i(3, 0, 0)].mesh), "grid identity also invalidates watched cells")
 	assert_ne(drawn[0]["at"], game.ground_items[0]["pos"])
