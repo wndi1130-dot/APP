@@ -6,9 +6,54 @@ const Proto = preload("res://game/world/maps/_town_wide_proto.gd")
 const Maps = preload("res://game/world/field_maps.gd")
 const Recorder = preload("res://game/sim/wide_proto_record.gd")
 const Lots = preload("res://game/world/town_wide_lots.gd")
+const Smoke = preload("res://tools/_wide_proto_smoke.gd")
 ## 리드가 2판 실측 뒤 조정할 건물 수 하한은 이 한 곳에 둔다.
 const MIN_BUILDINGS := 70
 const EMPTY_TILE_SIZE := 40
+
+
+func test_smoke_selects_distinct_nearest_houses_with_stable_ties() -> void:
+	var rows := [
+		{"building": 8, "distance2": 9.0, "id": "z", "has_cargo": false},
+		{"building": 4, "distance2": 4.0, "id": "b", "has_cargo": true},
+		{"building": 2, "distance2": 4.0, "id": "c", "has_cargo": false},
+		{"building": 4, "distance2": 4.0, "id": "a", "has_cargo": true},
+		{"building": 2, "distance2": 4.0, "id": "d", "has_cargo": true},
+		{"building": 1, "distance2": 16.0, "id": "e", "has_cargo": true}]
+	var before := rows.duplicate(true)
+	var chosen := Smoke.nearest_houses(rows)
+	assert_eq(chosen.size(), 3)
+	assert_eq([chosen[0]["building"], chosen[1]["building"], chosen[2]["building"]], [2, 4, 8])
+	assert_eq([chosen[0]["id"], chosen[1]["id"], chosen[2]["id"]], ["d", "a", "z"])
+	assert_eq(rows, before)
+	rows.reverse()
+	assert_eq(Smoke.nearest_houses(rows), chosen)
+	assert_eq(Smoke.nearest_houses([]), [])
+	assert_eq(Smoke.nearest_houses([rows[0]]).size(), 1)
+	assert_eq(Smoke.nearest_houses(rows, 0), [])
+	assert_eq(Smoke.nearest_houses([{}, null, {"building": 3, "id": "bad", "distance2": -1}]), [])
+
+
+func test_smoke_comparison_uses_independent_counts_and_requires_both_outputs() -> void:
+	var want := {"entered_building_ids": [2, 4, 8], "entered_houses": 3, "opened_boxes": 3,
+		"unload_trips": 1, "unloaded_items": 7}
+	var file := want.duplicate(true)
+	file["entered_building_ids"] = [8.0, 2.0, 4.0]
+	file["unloaded_items"] = 7.0
+	for row in Smoke.compare_counts(want, file, want):
+		assert_true(row["ok"])
+	file["unloaded_items"] = 6
+	var rows := Smoke.compare_counts(want, file, want)
+	assert_false(rows[-1]["ok"])
+	assert_eq(rows[-1]["want"], 7)
+	assert_eq(rows[-1]["got_file"], 6)
+	assert_eq(rows[-1]["got_receipt"], 7)
+	file["entered_building_ids"] = [2, 2, 8]
+	assert_false(Smoke.compare_counts(want, file, want)[0]["ok"])
+	file["entered_building_ids"] = [2, 4.5, 8]
+	assert_false(Smoke.compare_counts(want, file, want)[0]["ok"])
+	for row in Smoke.compare_counts(want, want, {}):
+		assert_false(row["ok"], "영수증 누락은 통과하지 않음")
 
 
 func raw() -> Dictionary:
