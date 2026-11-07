@@ -1273,7 +1273,7 @@ static func _bytes_hash(bytes: PackedByteArray) -> PackedByteArray:
 	return context.finish()
 
 
-static func _remember_good(path: String, bytes: PackedByteArray, scope: String = "") -> void:
+static func remember_good(path: String, bytes: PackedByteArray, scope: String = "") -> void:
 	if scope == "":
 		scope = "field:%d" % VERSION
 	var digest: PackedByteArray = _bytes_hash(bytes)
@@ -1291,7 +1291,7 @@ static func forget_good(path: String) -> void:
 
 
 ## Move aside without replacing an existing file or directory.
-static func preserve_move(from: String, to_base: String) -> String:
+static func preserve_move(from: String, to_base: String, why: String) -> String:
 	var to := to_base
 	var number := 2
 	while FileAccess.file_exists(to) or DirAccess.dir_exists_absolute(to):
@@ -1300,7 +1300,7 @@ static func preserve_move(from: String, to_base: String) -> String:
 	if DirAccess.rename_absolute(from, to) != OK:
 		return ""
 	forget_good(from)
-	push_warning("%s → %s · newer" % [from, to])
+	push_warning("%s → %s · %s" % [from, to, why])
 	return to
 
 
@@ -1318,7 +1318,10 @@ static func write(d: Dictionary, path: String = PATH) -> bool:
 		return "unacceptable" if from_json(value).is_empty() else "accepted", fail_step, "field:%d" % VERSION)
 
 
-## Validate the temporary bytes before rotating the previous primary.
+## judge returns accepted, newer, or unacceptable. An empty scope disables caching and means
+## judge can return newer, so a displaced backup is judged too. On failure the newest previously
+## accepted generation remains at primary or backup; old backups and broken files can be lost.
+## A newer generation is preserved instead of deleted.
 static func replace_file(path: String, text: String, judge: Callable, fail_step: String, scope: String) -> bool:
 	var bytes := text.to_utf8_buffer()
 	var tmp := path + ".tmp"
@@ -1371,7 +1374,7 @@ static func replace_file(path: String, text: String, judge: Callable, fail_step:
 			_test_previous_parses += 1
 			status = String(judge.call(previous_bytes.get_string_from_utf8()))
 		if status == "newer":
-			if fail_step == "move_primary" or preserve_move(path, path + ".primary.broken") == "":
+			if fail_step == "move_primary" or preserve_move(path, path + ".primary.broken", "newer") == "":
 				push_warning("move_primary: %s" % path)
 				_remove_tmp(tmp, fail_step)
 				return false
@@ -1397,7 +1400,7 @@ static func replace_file(path: String, text: String, judge: Callable, fail_step:
 						return false
 					keep_newer = judge.call(backup_bytes.get_string_from_utf8()) == "newer"
 				if keep_newer:
-					if preserve_move(backup, path + ".bak.broken") == "":
+					if preserve_move(backup, path + ".bak.broken", "newer") == "":
 						push_warning("remove_dest: %s" % moved)
 						_remove_tmp(tmp, fail_step)
 						return false
@@ -1411,7 +1414,7 @@ static func replace_file(path: String, text: String, judge: Callable, fail_step:
 				return false
 	if fail_step not in ["rename_tmp", "install", "restore", "remove_tmp"] and DirAccess.rename_absolute(tmp, path) == OK:
 		if scope != "":
-			_remember_good(path, written, scope)
+			remember_good(path, written, scope)
 		else:
 			forget_good(path)
 		return true
@@ -1432,7 +1435,7 @@ static func read(path: String = PATH) -> Dictionary:
 			var d: Dictionary = from_json(bytes.get_string_from_utf8())
 			if not d.is_empty():
 				if at == path:
-					_remember_good(path, bytes)
+					remember_good(path, bytes)
 				return d
 	return {}
 

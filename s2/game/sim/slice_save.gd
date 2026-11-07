@@ -19,6 +19,7 @@ const STEPS: Array[String] = ["train", "stop_pick", "field", "receipt", "council
 ## Tests only: actual parses of the train candidates in _train_read(), the slot or its backup.
 static var _test_train_parses: int = 0
 static var _test_fail_step: String = ""
+static var _test_retire_fail: int = -1
 
 
 ## The train's fingerprint is of the board as write_train writes it (slot_board: a supplies
@@ -112,17 +113,10 @@ static func _parse(at: String, source: Dictionary = {}) -> Dictionary:
 	if not FileAccess.file_exists(at):
 		return {}
 	var text := FileAccess.get_file_as_string(at)
-	var json := JSON.new()
-	if json.parse(text) != OK or not json.data is Dictionary:
-		return {}
-	var decoded: Variant = FieldSave.decode_checked(json.data)
-	if not decoded is Dictionary:
-		return {}
-	source["train_sha"] = text.sha256_text()
-	return decoded
+	return _parse_text(text, source)
 
 
-static func _parse_text(text: String) -> Dictionary:
+static func _parse_text(text: String, source: Variant = null) -> Dictionary:
 	var json := JSON.new()
 	if json.parse(text) != OK or not json.data is Dictionary:
 		return {}
@@ -131,6 +125,8 @@ static func _parse_text(text: String) -> Dictionary:
 	var decoded: Variant = FieldSave.decode_checked(json.data)
 	if not decoded is Dictionary:
 		return {}
+	if source is Dictionary:
+		source["train_sha"] = text.sha256_text()
 	return decoded
 
 
@@ -169,7 +165,7 @@ static func read(path: String = PATH) -> Dictionary:
 		var d := _parse_text(text)
 		if _shape(d):
 			if at == path:
-				FieldSave._remember_good(path, bytes, "slice:%d" % VERSION)
+				FieldSave.remember_good(path, bytes, "slice:%d" % VERSION)
 			return d
 	return {}
 
@@ -179,6 +175,45 @@ static func clear(path: String = PATH) -> void:
 	for at: String in [path, path + ".tmp", path + ".bak", path + ".broken"]:
 		if FileAccess.file_exists(at):
 			DirAccess.remove_absolute(at)
+
+
+## Move accepted counterparts first so a failed retirement still leaves a blocking cause.
+static func retire_plan(states: Dictionary) -> Array:
+	var primary: String = String(states.get("primary", "absent"))
+	var backup: String = String(states.get("backup", "absent"))
+	var blocked: bool = primary == "newer" or backup == "newer" or (
+		(primary != "absent" or backup != "absent") and primary != "accepted" and backup != "accepted")
+	var plan: Array = []
+	if not blocked:
+		return plan
+	for status: String in ["accepted", "unacceptable", "newer"]:
+		for slot: String in ["primary", "backup"]:
+			if String(states.get(slot, "absent")) == status:
+				plan.append({"slot": slot, "why": "counterpart" if status == "accepted" else status})
+	return plan
+
+
+## Recheck both candidates at the menu boundary before moving the planned files.
+static func retire_blocked_train(path: String, t: Dictionary) -> Dictionary:
+	var fail_at := _test_retire_fail
+	_test_retire_fail = -1
+	var states: Dictionary = {}
+	for slot: String in ["primary", "backup"]:
+		var at := path if slot == "primary" else path + ".bak"
+		states[slot] = String(_train_candidate(FileAccess.get_file_as_string(at), t)["status"]) if FileAccess.file_exists(at) else "absent"
+	var moved: Array = []
+	for row: Dictionary in retire_plan(states):
+		var slot: String = row["slot"]
+		var at := path if slot == "primary" else path + ".bak"
+		var target := path + (".primary.broken" if slot == "primary" else ".bak.broken")
+		if fail_at == moved.size() + 1:
+			return {"ok": false, "moved": moved, "failed": slot}
+		var saved := FieldSave.preserve_move(at, target, String(row["why"]))
+		if saved == "":
+			return {"ok": false, "moved": moved, "failed": slot}
+		moved.append(saved)
+		FieldSave.forget_good(path)
+	return {"ok": true, "moved": moved, "failed": ""}
 
 
 ## The board _train_read accepts, and its hash in `source` (round-trip checks read a written

@@ -153,7 +153,7 @@ func _show_menu() -> void:
 	var start := Button.new()
 	start.text = "내린다"
 	start.custom_minimum_size = Vector2(240, 64)
-	start.pressed.connect(_start)
+	start.pressed.connect(_on_new_start.bind("field"))
 	go.add_child(start)
 	var perf := Button.new()
 	perf.text = "성능 시험 (이전 판)"
@@ -177,13 +177,13 @@ func _show_menu() -> void:
 	slice.name = "SliceButton"
 	slice.text = "슬라이스 흐름(시험)"
 	slice.custom_minimum_size = Vector2(240, 64)
-	slice.pressed.connect(_start_slice)
+	slice.pressed.connect(_on_new_start.bind("slice"))
 	go.add_child(slice)
 	var campaign: Button = Button.new()
 	campaign.name = "CampaignButton"
 	campaign.text = "캠페인(두 정차 시험)"
 	campaign.custom_minimum_size = Vector2(240, 64)
-	campaign.pressed.connect(_start_campaign)
+	campaign.pressed.connect(_on_new_start.bind("campaign"))
 	go.add_child(campaign)
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(1000, 500)
@@ -255,6 +255,33 @@ func _cap_fps() -> void:
 ## fps all the way. 60 stays in the menu; the PC and the tests keep the 60 they always ran at.
 static func default_fps_cap(mobile: bool = OS.has_feature("mobile")) -> int:
 	return 30 if mobile else 60
+
+
+## Only an explicit menu choice may retire a blocked train slot.
+func _on_new_start(kind: String) -> void:
+	var board: Array = SliceFlow.start_board()
+	var t: Dictionary = board[1]
+	var choice: Dictionary = SliceSave.boot_choice(slice_save_path, train_save_path, t, field_save_path)
+	if choice["kind"] == "blocked":
+		var retired: Dictionary = SliceSave.retire_blocked_train(train_save_path, t)
+		if not bool(retired["ok"]):
+			save_note = "저장을 옮기지 못해 새로 시작할 수 없어요. 저장 파일은 그대로예요."
+			push_warning("train save retirement failed: %s" % String(retired["failed"]))
+			if menu != null:
+				var old_layer := menu.get_parent()
+				remove_child(old_layer)
+				old_layer.queue_free()
+				menu = null
+			_show_menu()
+			return
+	save_note = ""
+	match kind:
+		"field":
+			_start()
+		"slice":
+			_start_slice()
+		"campaign":
+			_start_campaign()
 
 
 func _make_slice(resume: Dictionary = {}) -> Node:
