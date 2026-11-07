@@ -95,6 +95,7 @@ static var _test_reads: int = 0
 static var _test_int_texts: int = 0
 ## Process-local hashes of exact disk bytes already accepted by from_json().
 static var _known_good: Dictionary = {}
+static var _known_scope: Dictionary = {}
 
 ## Only simulation state, never meshes, services or input widgets.
 ## The whole brain includes work_haul_flee and its cached unloading destination.
@@ -1272,31 +1273,68 @@ static func _bytes_hash(bytes: PackedByteArray) -> PackedByteArray:
 	return context.finish()
 
 
-static func _remember_good(path: String, bytes: PackedByteArray) -> void:
+static func _remember_good(path: String, bytes: PackedByteArray, scope: String = "") -> void:
+	if scope == "":
+		scope = "field:%d" % VERSION
 	var digest: PackedByteArray = _bytes_hash(bytes)
 	if digest.size() == 32:
 		_known_good[path] = digest
+		_known_scope[path] = scope
 	else:
 		_known_good.erase(path)
+		_known_scope.erase(path)
+
+
+static func forget_good(path: String) -> void:
+	_known_good.erase(path)
+	_known_scope.erase(path)
+
+
+## Move aside without replacing an existing file or directory.
+static func preserve_move(from: String, to_base: String) -> String:
+	var to := to_base
+	var number := 2
+	while FileAccess.file_exists(to) or DirAccess.dir_exists_absolute(to):
+		to = "%s.%d" % [to_base, number]
+		number += 1
+	if DirAccess.rename_absolute(from, to) != OK:
+		return ""
+	forget_good(from)
+	push_warning("%s → %s · newer" % [from, to])
+	return to
+
+
+static func _remove_tmp(tmp: String, fail_step: String) -> void:
+	if FileAccess.file_exists(tmp) or DirAccess.dir_exists_absolute(tmp):
+		if fail_step == "remove_tmp" or DirAccess.remove_absolute(tmp) != OK:
+			push_warning("remove_tmp: %s" % tmp)
 
 
 ## Writes over the slot: the new file goes down whole first, the last one is kept as .bak.
 static func write(d: Dictionary, path: String = PATH) -> bool:
 	var fail_step := _test_fail_step
 	_test_fail_step = ""
-	var text := to_json(d)
+	return replace_file(path, to_json(d), func(value: String) -> String:
+		return "unacceptable" if from_json(value).is_empty() else "accepted", fail_step, "field:%d" % VERSION)
+
+
+## Validate the temporary bytes before rotating the previous primary.
+static func replace_file(path: String, text: String, judge: Callable, fail_step: String, scope: String) -> bool:
 	var bytes := text.to_utf8_buffer()
 	var tmp := path + ".tmp"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
+		if FileAccess.file_exists(tmp):
+			_remove_tmp(tmp, fail_step)
 		return false
 	var payload := bytes
 	if fail_step == "short":
 		payload = bytes.slice(0, maxi(0, bytes.size() - 1))
 	elif fail_step == "tamper":
 		payload = bytes.duplicate()
-		var at := payload.find(46)  # A decimal point becomes a digit: same length, still valid sample JSON.
-		payload[at if at >= 0 else 0] = 48
+		if not payload.is_empty():
+			var at := payload.find(46)  # A decimal point becomes a digit: same length, still valid sample JSON.
+			payload[at if at >= 0 else 0] = 48
 	f.store_buffer(payload)
 	f.flush()
 	var error: Error = f.get_error()
@@ -1304,17 +1342,17 @@ static func write(d: Dictionary, path: String = PATH) -> bool:
 	if fail_step == "write_error":
 		error = ERR_FILE_CANT_WRITE
 	if error != OK:
-		DirAccess.remove_absolute(tmp)
+		_remove_tmp(tmp, fail_step)
 		return false
 	var written := FileAccess.get_file_as_bytes(tmp)
-	if written != bytes or from_json(text).is_empty():
-		DirAccess.remove_absolute(tmp)
+	if written != bytes or judge.call(written.get_string_from_utf8()) != "accepted":
+		_remove_tmp(tmp, fail_step)
 		return false
 	var backup := path + ".bak"
 	if FileAccess.file_exists(path):
 		var previous_file := FileAccess.open(path, FileAccess.READ)
 		if previous_file == null:
-			DirAccess.remove_absolute(tmp)
+			_remove_tmp(tmp, fail_step)
 			return false
 		var previous_length := previous_file.get_length()
 		var previous_bytes := previous_file.get_buffer(previous_length)
@@ -1323,27 +1361,65 @@ static func write(d: Dictionary, path: String = PATH) -> bool:
 		if fail_step == "read_previous":
 			error = ERR_FILE_CANT_READ
 		if error != OK or previous_bytes.size() != previous_length:
-			DirAccess.remove_absolute(tmp)
+			_remove_tmp(tmp, fail_step)
 			return false
 		var previous_hash: PackedByteArray = _bytes_hash(previous_bytes)
 		var known_hash: PackedByteArray = _known_good.get(path, PackedByteArray())
-		var previous_good: bool = previous_hash.size() == 32 and previous_hash == known_hash
-		if not previous_good:
+		var known: bool = scope != "" and _known_scope.get(path) == scope and previous_hash.size() == 32 and previous_hash == known_hash
+		var status := "accepted"
+		if not known:
 			_test_previous_parses += 1
-			previous_good = not from_json(previous_bytes.get_string_from_utf8()).is_empty()
-		var moved: String = backup if previous_good else path + ".broken"
-		if FileAccess.file_exists(moved) and DirAccess.remove_absolute(moved) != OK:
-			DirAccess.remove_absolute(tmp)
-			return false
-		if DirAccess.rename_absolute(path, moved) != OK:
-			DirAccess.remove_absolute(tmp)
-			return false
-	if fail_step != "rename_tmp" and DirAccess.rename_absolute(tmp, path) == OK:
-		_remember_good(path, written)
+			status = String(judge.call(previous_bytes.get_string_from_utf8()))
+		if status == "newer":
+			if fail_step == "move_primary" or preserve_move(path, path + ".primary.broken") == "":
+				push_warning("move_primary: %s" % path)
+				_remove_tmp(tmp, fail_step)
+				return false
+		else:
+			var moved: String = backup if status == "accepted" else path + ".broken"
+			if FileAccess.file_exists(moved) or DirAccess.dir_exists_absolute(moved):
+				if fail_step == "remove_dest":
+					push_warning("remove_dest: %s" % moved)
+					_remove_tmp(tmp, fail_step)
+					return false
+				var keep_newer := false
+				if scope == "" and moved == backup and FileAccess.file_exists(backup):
+					var backup_file := FileAccess.open(backup, FileAccess.READ)
+					if backup_file == null:
+						_remove_tmp(tmp, fail_step)
+						return false
+					var backup_length := backup_file.get_length()
+					var backup_bytes := backup_file.get_buffer(backup_length)
+					var backup_error := backup_file.get_error()
+					backup_file.close()
+					if backup_error != OK or backup_bytes.size() != backup_length:
+						_remove_tmp(tmp, fail_step)
+						return false
+					keep_newer = judge.call(backup_bytes.get_string_from_utf8()) == "newer"
+				if keep_newer:
+					if preserve_move(backup, path + ".bak.broken") == "":
+						push_warning("remove_dest: %s" % moved)
+						_remove_tmp(tmp, fail_step)
+						return false
+				elif DirAccess.remove_absolute(moved) != OK:
+					push_warning("remove_dest: %s" % moved)
+					_remove_tmp(tmp, fail_step)
+					return false
+			if fail_step == "move_primary" or DirAccess.rename_absolute(path, moved) != OK:
+				push_warning("move_primary: %s" % path)
+				_remove_tmp(tmp, fail_step)
+				return false
+	if fail_step not in ["rename_tmp", "install", "restore", "remove_tmp"] and DirAccess.rename_absolute(tmp, path) == OK:
+		if scope != "":
+			_remember_good(path, written, scope)
+		else:
+			forget_good(path)
 		return true
+	push_warning("install: %s" % path)
 	if not FileAccess.file_exists(path) and FileAccess.file_exists(backup):
-		DirAccess.rename_absolute(backup, path)
-	DirAccess.remove_absolute(tmp)
+		if fail_step == "restore" or DirAccess.rename_absolute(backup, path) != OK:
+			push_warning("restore: %s" % path)
+	_remove_tmp(tmp, fail_step)
 	return false
 
 
@@ -1376,7 +1452,7 @@ static func read_for_start(path: String, context: Dictionary) -> Dictionary:
 
 
 static func clear(path: String = PATH) -> void:
-	_known_good.erase(path)
+	forget_good(path)
 	for at in [path, path + ".tmp", path + ".bak", path + ".broken"]:
 		if FileAccess.file_exists(at):
 			DirAccess.remove_absolute(at)

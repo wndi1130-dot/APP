@@ -1431,7 +1431,7 @@ func _save_slice() -> bool:
 		return true
 	var train_path := String(opts.get("train_save_path", TrainSave.DEFAULT_PATH))
 	var written: Dictionary = {}
-	if not SliceSave.write_train(train_g, train_path, written):
+	if not SliceSave.write_train(train_g, train_t, train_path, written):
 		_save_failed("F-SAVE-TRAIN")
 		return false
 	var slice_path := String(opts.get("slice_save_path", SliceSave.PATH))

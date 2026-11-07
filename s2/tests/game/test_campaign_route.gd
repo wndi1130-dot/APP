@@ -103,7 +103,7 @@ class CampaignProbe extends SliceFlow:
 
 	func _save_slice() -> bool:
 		if cut_before_meta and bool(opts.get("save", false)) and step >= 0:
-			return SliceSave.write_train(train_g, String(opts["train_save_path"]))
+			return SliceSave.write_train(train_g, train_t, String(opts["train_save_path"]))
 		return super._save_slice()
 
 	func _start_field() -> void:
@@ -790,7 +790,7 @@ func test_campaign_save_identity_and_shape() -> void:
 		assert_ne(RouteState.problem(bad), "")
 		assert_not_null(TrainSave.shape_problem(bad, board_tables))
 		SliceSave.clear(TRAIN)
-		assert_true(SliceSave.write_train(bad, TRAIN))
+		_raw(TRAIN, SliceSave._text(TrainSave.slot_board(bad)))
 		assert_eq(_pick(), {}, "invalid route is never adopted")
 	var receipt_id: String = String(returned_receipt["receiptId"])
 	var identity_only: Dictionary = {"receiptId": receipt_id, "departureId": returned_receipt["departureId"],
@@ -801,7 +801,7 @@ func test_campaign_save_identity_and_shape() -> void:
 	assert_ne(RouteState.problem(bad_fingerprint, board_tables), "")
 	assert_not_null(TrainSave.shape_problem(bad_fingerprint, board_tables))
 	SliceSave.clear(TRAIN)
-	assert_true(SliceSave.write_train(bad_fingerprint, TRAIN))
+	_raw(TRAIN, SliceSave._text(TrainSave.slot_board(bad_fingerprint)))
 	assert_eq(_pick(), {}, "an identity without a receipt body is never adopted")
 	var bad_match: Dictionary = returned.duplicate(true)
 	bad_match["campaign"]["visit"]["contract"]["roster"][0]["id"] = "absent_from_receipt"
@@ -810,7 +810,7 @@ func test_campaign_save_identity_and_shape() -> void:
 	assert_ne(RouteState.problem(bad_match, board_tables), "")
 	assert_not_null(TrainSave.shape_problem(bad_match, board_tables))
 	SliceSave.clear(TRAIN)
-	assert_true(SliceSave.write_train(bad_match, TRAIN))
+	_raw(TRAIN, SliceSave._text(TrainSave.slot_board(bad_match)))
 	assert_eq(_pick(), {}, "a valid receipt must match its saved contract")
 	var wrong_comm: Dictionary = good["campaign"]["visit"]["contract"]["roster"][0].duplicate(true)
 	wrong_comm["comm"] = "unknown"
@@ -821,7 +821,7 @@ func test_campaign_save_identity_and_shape() -> void:
 		assert_ne(RouteState.problem(bad, board_tables), "")
 		assert_not_null(TrainSave.shape_problem(bad, board_tables))
 		SliceSave.clear(TRAIN)
-		assert_true(SliceSave.write_train(bad, TRAIN))
+		_raw(TRAIN, SliceSave._text(TrainSave.slot_board(bad)))
 		assert_eq(_pick(), {}, "an invalid departure is never adopted")
 		bad_contracts += 1
 	assert_eq(bad_contracts, 2)

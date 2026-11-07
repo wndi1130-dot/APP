@@ -75,7 +75,7 @@ func _train_took(ids: Array) -> void:
 	TrainDom.ensure(g)
 	TrainSave.fill_defaults(g)
 	g["fieldReturns"] = {"applied": applied, "records": []}
-	assert_true(SliceSave.write_train(g, train_at))
+	assert_true(SliceSave.write_train(g, board[1], train_at))
 
 
 func _boot_choice() -> Dictionary:
