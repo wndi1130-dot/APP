@@ -923,8 +923,9 @@ void fragment() {
 	vec3 under_snow = base;
 	// Fresh snow while it falls lies even and a touch brighter; old snow under an open sky shows
 	// its crust and wind-scour more (fx_fall.y, the snow falling now; proposal). Thin snow at a
-	// drift's edge over dark ground reads a touch greyer than its deep middle (decision 578).
-	base = mix(base, FX_SNOW * mix(1.0, 0.75, wet) * mix(0.97, 1.02, fresh) * mix(1.0, 0.9, drift_thin) * (1.0 + (grain.r - 0.5) * 0.35 * mix(1.3, 0.5, fresh) * wander), cover);
+	// drift's edge over dark ground reads a touch greyer than its deep middle (decision 578); a wall
+	// pile or wind bank keeps its full snow light, as it keeps its cover (banked; review agent M1).
+	base = mix(base, FX_SNOW * mix(1.0, 0.75, wet) * mix(0.97, 1.02, fresh) * mix(1.0, 0.9, drift_thin * (1.0 - banked)) * (1.0 + (grain.r - 0.5) * 0.35 * mix(1.3, 0.5, fresh) * wander), cover);
 	// Blizzard: snow dust running over the ground along the wind, in lanes that gust by.
 	// Only the ground's upward faces (the pattern is xz only, it would stripe a wall or a prop's side),
 	// and thinner over a trodden track so the track still reads under the passing dust (6 Pro 782a61e1 2).
