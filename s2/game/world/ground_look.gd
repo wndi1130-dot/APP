@@ -69,6 +69,14 @@ const CRATE_IDS: Dictionary = {"food_pack": true, "med_box": true, "luxury_pack"
 const BIG_WEIGHT: float = 3.0
 
 
+## Only the last build survives; returned pieces never share these records.
+class Memory extends RefCounted:
+	var searched: Array = []
+	var widened: int = 0
+	var _placements: Dictionary = {}
+	var _rims: Dictionary = {}
+
+
 ## The kind of shape one ground row is drawn as.
 static func kind_of(g: Dictionary) -> String:
 	var id := String(g.get("id", ""))
@@ -93,6 +101,14 @@ static func kind_of(g: Dictionary) -> String:
 
 ## [{"lv", "model", "yaw", "size", "at" (footprint centre on floor), "color", "rim"}].
 static func pieces(items: Array, blocked: Callable = Callable()) -> Array:
+	return lay(items, blocked, null)
+
+
+## The same ordered lay, optionally remembering searches and rim widths.
+static func lay(items: Array, blocked: Callable, memory: Memory) -> Array:
+	if memory != null:
+		memory.searched = []
+		memory.widened = 0
 	var out: Array = []
 	var on_cell: Dictionary = {}  # Vector3i(x, y, lv) -> indexes into out drawn there
 	for item: int in items.size():
@@ -127,25 +143,32 @@ static func pieces(items: Array, blocked: Callable = Callable()) -> Array:
 		color.a = 0.0
 		out.append({"item": item, "lv": lv, "model": model, "yaw": yaw, "size": size, "at": at, "color": color,
 			"turn": deg_to_rad(float(posmod(h, 360)))})
-	out = _lay_apart(out, on_cell, blocked)
-	var widths: Array[float] = _rim_widths(out)
+	out = _lay_apart(out, on_cell, blocked, memory)
+	var widths: Array[float] = _rim_widths(out, memory)
 	for slot: int in out.size():
 		var piece: Dictionary = out[slot]
 		piece["rim"] = widths[slot]
 		piece.erase("turn")
+		if memory != null:
+			piece.erase("_layout_key")
 	return out
 
 
 ## Lay each cell's biggest first, then its second and third, in floor/y/x order.
 ## Buckets cover the full footprint, including large models across cell edges.
 ## Gather neighbours and walls once per thing, never once per candidate.
-static func _lay_apart(out: Array, on_cell: Dictionary, blocked: Callable) -> Array:
+static func _lay_apart(out: Array, on_cell: Dictionary, blocked: Callable, memory: Memory = null) -> Array:
 	var cells: Array = on_cell.keys()
+	var draw_orders: Dictionary = {}
+	var next_placements: Dictionary = {}
 	cells.sort_custom(func(a: Vector3i, b: Vector3i) -> bool:
 		if a.z != b.z:
 			return a.z < b.z
 		return a.y < b.y if a.y != b.y else a.x < b.x)
 	for cell: Vector3i in cells:
+		if memory != null:
+			for k: int in on_cell[cell].size():
+				draw_orders[on_cell[cell][k]] = k
 		on_cell[cell].sort_custom(func(a: int, b: int) -> bool:
 			var area_a: float = _footprint_area(out[a])
 			var area_b: float = _footprint_area(out[b])
@@ -185,7 +208,28 @@ static func _lay_apart(out: Array, on_cell: Dictionary, blocked: Callable) -> Ar
 							wall_cache[key] = Footprint.new(Vector2(x + 0.5, y + 0.5), Vector2.ONE, 0.0) if blocked.call(Vector2i(x, y), cell.z) else null
 						if wall_cache[key] != null:
 							walls.append(wall_cache[key])
-			if not _clear_spot(foot, float(piece["turn"]), neighbours, walls, rank == 0):
+			var placed: bool
+			if memory == null:
+				placed = _clear_spot(foot, float(piece["turn"]), neighbours, walls, rank == 0)
+			else:
+				# List numbers shift on a pick; k and home still describe this lay.
+				# Kept as values, not 32-bit hashes: two different things never
+				# share a remembered spot, however many lie on the ground.
+				var own_key: Array = [cell, draw_orders[slot], piece["model"], size,
+					origin, piece["yaw"], piece["turn"], rank == 0]
+				var surroundings: Array = _surroundings(neighbours, bounds, cell.z, wall_cache)
+				var previous: Dictionary = memory._placements.get(own_key, {})
+				if not previous.is_empty() and previous["surroundings"] == surroundings:
+					placed = previous["placed"]
+					foot = Footprint.new(previous["centre"], Vector2(size.x, size.z), previous["yaw"])
+					next_placements[own_key] = previous
+				else:
+					placed = _clear_spot(foot, float(piece["turn"]), neighbours, walls, rank == 0)
+					memory.searched.append({"item": piece["item"], "lv": cell.z, "cell": Vector2i(cell.x, cell.y)})
+					next_placements[own_key] = {"surroundings": surroundings, "placed": placed,
+						"centre": foot.centre, "yaw": foot.yaw}
+				piece["_layout_key"] = own_key
+			if not placed:
 				continue
 			piece["at"] = Vector3(foot.centre.x, origin.y, foot.centre.y)
 			piece["yaw"] = foot.yaw
@@ -201,7 +245,32 @@ static func _lay_apart(out: Array, on_cell: Dictionary, blocked: Callable) -> Ar
 	for slot: int in out.size():
 		if kept.has(slot):
 			drawn.append(out[slot])
+	if memory != null:
+		memory._placements = next_placements
 	return drawn
+
+
+## What a thing's spot search sees: its laid neighbours' feet (centre, yaw,
+## half sides) and the walls about it, as values to compare exactly.
+static func _surroundings(neighbours: Array[Footprint], bounds: Rect2i, lv: int, wall_cache: Dictionary) -> Array:
+	var shapes: Array = []
+	for foot: Footprint in neighbours:
+		shapes.append(PackedFloat64Array([foot.centre.x, foot.centre.y, foot.yaw, foot.half.x, foot.half.y]))
+	# _clear_of is an all-test and _wall_room a minimum: neither depends on
+	# neighbour order, so sort them; repeated equal feet stay repeated.
+	shapes.sort_custom(func(a: PackedFloat64Array, b: PackedFloat64Array) -> bool: return _shape_before(a, b))
+	var walls := PackedByteArray()
+	for y: int in range(bounds.position.y, bounds.end.y):
+		for x: int in range(bounds.position.x, bounds.end.x):
+			walls.append(1 if wall_cache.get(Vector3i(x, y, lv)) != null else 0)
+	return [shapes, walls]
+
+
+static func _shape_before(a: PackedFloat64Array, b: PackedFloat64Array) -> bool:
+	for i: int in a.size():
+		if a[i] != b[i]:
+			return a[i] < b[i]
+	return false
 
 
 ## How many tries along its own angle: SPREAD to SPREAD_MAX and SPREAD_NEAR to
@@ -540,11 +609,14 @@ static func _rim_limit(a: Footprint, b: Footprint) -> float:
 	return maxf(maxf(on_x, on_z), maxf(on_other_x, on_other_z))
 
 
-## Pure width pass after placement, once per rebuild. Buckets cover bare feet.
-static func _rim_widths(out: Array) -> Array[float]:
+## Width pass after placement, with optional reuse. Buckets cover bare feet.
+static func _rim_widths(out: Array, memory: Memory = null) -> Array[float]:
 	var widths: Array[float] = []
 	var feet: Array[Footprint] = []
 	var buckets: Dictionary = {}
+	var next_rims: Dictionary = {}
+	var changed: Array = []
+	var dirty: Dictionary = {}
 	for slot: int in out.size():
 		var piece: Dictionary = out[slot]
 		var at: Vector3 = piece["at"]
@@ -552,10 +624,31 @@ static func _rim_widths(out: Array) -> Array[float]:
 		var foot := Footprint.new(Vector2(at.x, at.z), Vector2(size.x, size.z), float(piece["yaw"]))
 		feet.append(foot)
 		widths.append(RIM)
+		if memory != null:
+			var own_key: Array = piece["_layout_key"]
+			var previous: Dictionary = memory._rims.get(own_key, {})
+			var old_foot: Footprint = previous.get("foot")
+			if old_foot != null and old_foot.centre == foot.centre and old_foot.yaw == foot.yaw and old_foot.half == foot.half:
+				widths[slot] = previous["width"]
+			else:
+				dirty[slot] = true
+				changed.append({"lv": piece["lv"], "foot": foot})
+				if old_foot != null:
+					changed.append(previous)
+			next_rims[own_key] = {"lv": piece["lv"], "foot": foot, "width": widths[slot]}
+	if memory != null:
+		for own_key: Variant in memory._rims:
+			if not next_rims.has(own_key):
+				changed.append(memory._rims[own_key])
+		if changed.is_empty():
+			memory._rims = next_rims
+			return widths
+	for slot: int in out.size():
+		var foot: Footprint = feet[slot]
 		var bounds: Rect2i = foot.cells()
 		for y: int in range(bounds.position.y, bounds.end.y):
 			for x: int in range(bounds.position.x, bounds.end.x):
-				var key := Vector3i(x, y, int(piece["lv"]))
+				var key := Vector3i(x, y, int(out[slot]["lv"]))
 				if not buckets.has(key):
 					buckets[key] = []
 				buckets[key].append(slot)
@@ -566,6 +659,15 @@ static func _rim_widths(out: Array) -> Array[float]:
 	# at least the true distance over sqrt(2) — so beyond sqrt(2)*(2*RIM +
 	# RIM_SPACE) two full rims already keep RIM_SPACE and need no narrowing.
 	var margin: float = sqrt(2.0) * (2.0 * RIM + RIM_SPACE)
+	if memory != null:
+		for entry: Dictionary in changed:
+			_dirty_rim_neighbours(entry["foot"], int(entry["lv"]), feet, buckets, margin, dirty)
+		for slot: int in dirty:
+			widths[slot] = RIM
+		memory.widened = dirty.size()
+		if dirty.is_empty():
+			memory._rims = next_rims
+			return widths
 	for slot: int in out.size():
 		var foot: Footprint = feet[slot]
 		var bounds: Rect2i = foot.cells(margin)
@@ -578,6 +680,8 @@ static func _rim_widths(out: Array) -> Array[float]:
 				for other_slot: int in near:
 					if other_slot == slot:
 						continue
+					if memory != null and not dirty.has(slot) and not dirty.has(other_slot):
+						continue
 					var other: Footprint = feet[other_slot]
 					if other.mark == slot:
 						continue
@@ -589,9 +693,34 @@ static func _rim_widths(out: Array) -> Array[float]:
 					if foot.centre.distance_squared_to(other.centre) > far * far:
 						continue
 					var width: float = clampf(_rim_limit(foot, other), 0.0, RIM)
-					widths[slot] = minf(widths[slot], width)
-					widths[other_slot] = minf(widths[other_slot], width)
+					# Keep both query directions, including their floating-point order;
+					# only the affected endpoints lose their remembered widths.
+					if memory == null or dirty.has(slot):
+						widths[slot] = minf(widths[slot], width)
+					if memory == null or dirty.has(other_slot):
+						widths[other_slot] = minf(widths[other_slot], width)
+	if memory != null:
+		for slot: int in out.size():
+			next_rims[out[slot]["_layout_key"]]["width"] = widths[slot]
+		memory._rims = next_rims
 	return widths
+
+
+## Old feet matter too: removing or moving one can widen a neighbour's rim.
+static func _dirty_rim_neighbours(foot: Footprint, lv: int, feet: Array[Footprint], buckets: Dictionary, margin: float, dirty: Dictionary) -> void:
+	var bounds: Rect2i = foot.cells(margin)
+	for y: int in range(bounds.position.y, bounds.end.y):
+		for x: int in range(bounds.position.x, bounds.end.x):
+			var near: Variant = buckets.get(Vector3i(x, y, lv))
+			if near == null:
+				continue
+			for slot: int in near:
+				var other: Footprint = feet[slot]
+				var far: float = foot.reach + other.reach + margin
+				if foot.centre.distance_squared_to(other.centre) <= far * far:
+					dirty[slot] = true
+	# If rounding exposes a pair only in reverse, their bare AABBs are over
+	# margin apart on an axis: the bound above leaves both full rims safe.
 
 
 ## How dark a ground thing's rim is drawn for its width (pieces()'s "rim"):
