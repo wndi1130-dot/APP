@@ -99,6 +99,12 @@ const vec3 LATE_GREEN = vec3(0.46, 0.52, 0.40);
 // 71be4d57 대비 화소 1~4 %만 바뀌어 얇은 눈이 두꺼운 눈과 갈리지 않았다(줌 20, 23자리).
 // 그래서 그 가운데의 아래 끝 0.19로 올린다(코디 11-07 11:5x).
 const float THIN_SNOW_GRASS_BASE = 0.19;
+// Decision 578 (user 11-07 17:09, the wide thin-snow picture): inside a ground drift the snow is
+// thin near its edge and deep in its middle. The margin of the drift noise over its threshold is
+// the depth; over this many noise units the snow thins to nothing at the edge. The 11 m drift
+// field moves about 0.1 a metre, so 0.3 is a band of about 3 m that reaches the low hollows
+// inside a wide snowfield (0.12, a 1 to 1.5 m rim, left the field's inside unchanged).
+const float DRIFT_THIN_W = 0.3;
 
 // Decision 496: metres per layer; the K1 row is road, patch, pavement, grass.
 // Later bands add rows here. Until then every band uses the K1 materials.
@@ -741,6 +747,7 @@ void fragment() {
 	float snow_fine = 0.5;
 	vec2 snow_fine_p = vec2(0.0);
 	bool is_ground = ground_kind > 0.5;
+	float drift_depth = 1.0;
 	// Ground: 11 m drifts, 0.9 m detail, 8 m warp. Props keep the 921e3efd pattern.
 	// Select coordinates/weights before the shared noise calls; no per-kind derivative branch.
 	if (fx_snow > 0.01) {
@@ -771,6 +778,7 @@ void fragment() {
 		float ground_cover = smoothstep(-patch_w, patch_w, snow_patch - snow_t);
 		float prop_cover = 0.9 * smoothstep(snow_t - patch_w, snow_t + patch_w, snow_patch);
 		cover = is_ground ? 0.97 * ground_cover : prop_cover;
+		drift_depth = is_ground ? smoothstep(0.0, DRIFT_THIN_W, snow_patch - snow_t) : 1.0;
 	}
 	cover *= smoothstep(0.6, 0.9, up) * sky * (1.0 - smoothstep(0.08, 0.3, chroma));
 	// The photo grain, one fetch for all four; its strength wanders so the
@@ -903,14 +911,21 @@ void fragment() {
 	base *= 1.0 - 0.3 * trodden * clamp(fx_snow, 0.0, 1.0);
 	// Grass shows only through thin snow, never through soil, paving or a snow bank.
 	float thin_snow = smoothstep(0.25, 0.4, local_snow) * (1.0 - smoothstep(0.5, 0.65, local_snow));
-	float grass_holes = grass_share * thin_snow * mix(THIN_SNOW_GRASS_BASE, 1.0, grass_cut);
-	grass_holes *= 1.0 - smoothstep(0.0, 0.25, max(pile, bank));
+	// Decision 578: a drift's thin edge band counts as thin snow wherever the map's snow lies.
+	float drift_thin = 1.0 - drift_depth;
+	float banked = smoothstep(0.0, 0.25, max(pile, bank));
+	float grass_holes = grass_share * max(thin_snow, drift_thin) * mix(THIN_SNOW_GRASS_BASE, 1.0, grass_cut);
+	grass_holes *= 1.0 - banked;
 	cover *= 1.0 - grass_holes;
+	// Decision 578: off the grass the ground shows faintly through the thin edge, broken by the fine grain.
+	cover *= 1.0 - 0.3 * drift_thin * (1.0 - grass_share) * (1.0 - banked) * smoothstep(0.25, 0.75, snow_fine);
 	// The ground before the snow: what a frozen pool shows through its ice.
 	vec3 under_snow = base;
 	// Fresh snow while it falls lies even and a touch brighter; old snow under an open sky shows
-	// its crust and wind-scour more (fx_fall.y, the snow falling now; proposal).
-	base = mix(base, FX_SNOW * mix(1.0, 0.75, wet) * mix(0.97, 1.02, fresh) * (1.0 + (grain.r - 0.5) * 0.35 * mix(1.3, 0.5, fresh) * wander), cover);
+	// its crust and wind-scour more (fx_fall.y, the snow falling now; proposal). Thin snow at a
+	// drift's edge over dark ground reads a touch greyer than its deep middle (decision 578); a wall
+	// pile or wind bank keeps its full snow light, as it keeps its cover (banked; review agent M1).
+	base = mix(base, FX_SNOW * mix(1.0, 0.75, wet) * mix(0.97, 1.02, fresh) * mix(1.0, 0.9, drift_thin * (1.0 - banked)) * (1.0 + (grain.r - 0.5) * 0.35 * mix(1.3, 0.5, fresh) * wander), cover);
 	// Blizzard: snow dust running over the ground along the wind, in lanes that gust by.
 	// Only the ground's upward faces (the pattern is xz only, it would stripe a wall or a prop's side),
 	// and thinner over a trodden track so the track still reads under the passing dust (6 Pro 782a61e1 2).
