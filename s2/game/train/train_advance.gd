@@ -220,7 +220,12 @@ static func _burn_pyre(g: Dictionary, t: Dictionary) -> void:
 	Turn._journal(g, "선로 옆 장작불에 시신 %d구를 태웠다." % count, "dark")
 
 
-static func _check_stop_promises(g: Dictionary, t: Dictionary, target: Variant, gains: Dictionary) -> void:
+## Judges the promises due at this stop and returns one entry a verdict (S1 checkStopPromises, S3 P1):
+## {comm, kind: fetch|target|skip_dispatch, label, verdict: kept|broken, got (a fetch only: what the stop brought of it)}.
+## A skip-dispatch promise put off to the next stop is no verdict and is not returned. The field return writes
+## its lines from this (field_return.gd stop_promise_line); a dispatch or a pass leaves it unread.
+static func _check_stop_promises(g: Dictionary, t: Dictionary, target: Variant, gains: Dictionary) -> Array:
+	var out: Array = []
 	for comm: String in t["COMMS"]:
 		var promise: Variant = g["comms"][comm].get("promise")
 		if not promise is Dictionary or int(promise["due"]) > int(g["seg"]): continue
@@ -232,10 +237,18 @@ static func _check_stop_promises(g: Dictionary, t: Dictionary, target: Variant, 
 		elif promise["cond"]["kind"] == "skip_dispatch":
 			if target == null: promise["due"] = int(g["seg"]) + 1
 			else: verdict = 1 if g["stop"]["crewComm"] != "tail" else -1
+		if verdict == 0: continue
+		# Read before keep/break: both clear the car's promise.
+		var row: Dictionary = {"comm": comm, "kind": "fetch" if promise["kind"] == "fetch" else str(promise["cond"]["kind"]),
+			"label": str(promise["label"]), "verdict": "kept" if verdict == 1 else "broken"}
+		if promise["kind"] == "fetch":
+			row["got"] = float(gains.get(t["FETCH_WANT"][comm]["target"], 0))
 		if verdict == 1:
 			Field._keep_promise(g, t, comm, str(promise["label"]))
 			if promise["kind"] == "fetch": Field._bump_rel(g, comm, 10.0, "promise")
-		elif verdict == -1: Field._break_promise(g, t, comm, str(promise["label"]))
+		else: Field._break_promise(g, t, comm, str(promise["label"]))
+		out.append(row)
+	return out
 
 
 ## Counts the kind a dispatched stop aimed at into the run (decision 482, S1 noteTarget). Passed stops never call it.

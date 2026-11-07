@@ -824,27 +824,46 @@ export function resolveStop(g: Game, go: boolean): StopResult | null {
   return stop.result;
 }
 
-export function checkStopPromises(g: Game, target: LootKey | null, gains: Partial<Record<LootKey, number>>): void {
+/** 정차에서 판정한 약속 하나(S3 P1). 필드가 닫은 정차는 이것으로 귀환 기록 줄을 쓴다. got은 현장 조달만: 정차가 가져온 그 물자의 양. */
+export interface StopPromiseVerdict {
+  comm: Comm;
+  kind: 'fetch' | 'target' | 'skip_dispatch';
+  label: string;
+  verdict: 'kept' | 'broken';
+  got?: number;
+}
+
+/** 이번 정차가 기한인 약속을 판정하고 판정 목록을 돌려준다. 다음 정차로 미룬 약속은 판정이 아니라 목록에 없다. */
+export function checkStopPromises(g: Game, target: LootKey | null, gains: Partial<Record<LootKey, number>>): StopPromiseVerdict[] {
+  const out: StopPromiseVerdict[] = [];
   for (const c of COMMS) {
     const p = g.comms[c].promise;
     if (!p || p.due > g.seg) continue;
+    const label = p.label;
     if (p.kind === 'fetch') {
       const want = FETCH_WANT[c];
-      if ((gains[want.target] ?? 0) >= want.amount) {
+      const got = gains[want.target] ?? 0;
+      if (got >= want.amount) {
         keepPromise(g, c);
         bumpRel(g, c, 10, 'promise');
+        out.push({ comm: c, kind: 'fetch', label, verdict: 'kept', got });
       } else {
         breakPromise(g, c);
+        out.push({ comm: c, kind: 'fetch', label, verdict: 'broken', got });
       }
     } else if (p.cond.kind === 'target') {
-      if (target === p.cond.target) keepPromise(g, c); else breakPromise(g, c);
+      const kept = target === p.cond.target;
+      if (kept) keepPromise(g, c); else breakPromise(g, c);
+      out.push({ comm: c, kind: 'target', label, verdict: kept ? 'kept' : 'broken' });
     } else if (p.cond.kind === 'skip_dispatch') {
       // 정차 없이 지나간 구간에는 확인할 파견이 없었다. 지킨 것으로 치지 않고 판정을 다음 정차로 미룬다(파업 때와 같다).
-      if (!target) p.due = g.seg + 1;
-      else if (g.stop?.crewComm !== 'tail') keepPromise(g, c);
-      else breakPromise(g, c);
+      if (!target) { p.due = g.seg + 1; continue; }
+      const kept = g.stop?.crewComm !== 'tail';
+      if (kept) keepPromise(g, c); else breakPromise(g, c);
+      out.push({ comm: c, kind: 'skip_dispatch', label, verdict: kept ? 'kept' : 'broken' });
     }
   }
+  return out;
 }
 
 /** 약속을 지켰다(S1a 3.7). label을 주면 거래창 밖의 약속(서막)이다. */
