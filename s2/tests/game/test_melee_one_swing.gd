@@ -1236,6 +1236,40 @@ func test_old_aim_finger_drag_preserves_the_new_owner_state() -> void:
 		assert_false(game.player.aim.active)
 
 
+## Review 41bab8ad L1: an aim pad finger whose aim a hand took over returned before letting the
+## button up, so the aim button looked held after the shot until the next aim pad press.
+func test_old_aim_pad_lift_after_a_hand_took_the_aim_lets_the_button_up() -> void:
+	_field()
+	_gun_for_fingers()
+	var pad_at := _pad_press(game.hud.aim_button, 8)
+	assert_true(game.hud.aim_button.button_pressed)
+	var hand_at := _aim_hand_press(7)
+	assert_true(game.hud.finger_up(8, pad_at))
+	assert_true(_recorder().shots.is_empty(), "빼앗긴 패드의 뗌은 쏘지 않는다")
+	assert_true(game.player.aim.active, "조준은 새 주인인 손가락 몫이다")
+	assert_false(game.hud.aim_button.button_pressed, "누르던 손가락이 떨어지면 조준 단추는 올라온다")
+	assert_true(game.hud.finger_up(7, hand_at))
+	assert_eq(_recorder().shots.size(), 1)
+	assert_false(game.player.aim.active)
+	assert_false(game.hud.aim_button.button_pressed)
+
+
+## The same rule for a cancelled touch: an old aim pad finger lets the button up only when no other
+## finger still holds the aim pad.
+func test_cancelled_old_aim_pad_keeps_the_button_down_while_another_pad_holds_it() -> void:
+	_field()
+	_gun_for_fingers()
+	_pad_press(game.hud.aim_button, 7)
+	var pad_at := _pad_press(game.hud.aim_button, 8)
+	assert_true(game.hud.finger_cancel(7))
+	assert_true(game.hud.aim_button.button_pressed, "8번이 아직 조준 단추를 누르고 있다")
+	assert_true(game.player.aim.active)
+	assert_true(game.hud.finger_up(8, pad_at))
+	assert_eq(_recorder().shots.size(), 1)
+	assert_false(game.player.aim.active)
+	assert_false(game.hud.aim_button.button_pressed)
+
+
 func _three_point_approach() -> PackedVector3Array:
 	var at: Vector3 = game.player.position
 	var route := PackedVector3Array([at + Vector3(1, 0, 0), at + Vector3(2, 0, 0), at + Vector3(3, 0, 0)])
