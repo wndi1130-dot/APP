@@ -1744,7 +1744,7 @@ func test_drift_edge_opens_grass_holes_as_thin_snow() -> void:
 	assert_eq(code.count(_compact(DRIFT_THIN)), 1)
 	# 숫자는 셰이더 문장에서 읽는다(점검 agent-a1bf61ab L6).
 	var window := _match(code, "floatthin_snow=smoothstep\\(([0-9.]+),([0-9.]+),local_snow\\)\\*\\(1\\.0-smoothstep\\(([0-9.]+),([0-9.]+),local_snow\\)\\);")
-	var base_found := _match(code, "constfloatTHIN_SNOW_GRASS_BASE=([0-9.]+);")
+	var base_found := _match(_compact(_code()), "constfloatTHIN_SNOW_GRASS_BASE=([0-9.]+);")
 	assert_not_null(window, "얇은 눈 창")
 	assert_not_null(base_found, "바탕 풀빛")
 	if window == null or base_found == null:
