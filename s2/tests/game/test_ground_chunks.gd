@@ -3,16 +3,30 @@ extends "res://addons/gut/test.gd"
 ## 11-07 23:5x: per chunk a body and a rim mesh, instead of one a floor): a pick-up,
 ## a drop or moved furniture makes again only the chunks whose things changed, and
 ## what is drawn is always what a fresh full build draws (ground_fingerprint). A
-## thing across a chunk edge is drawn once, whole, with its whole rim. The new
-## names are read with get()/has_method(), so this file still runs (and fails)
-## before map_view.gd has them.
+## thing across a chunk edge is drawn once, whole, with its whole rim. A model
+## template swapped under the same name and size, or a map whose open sky differs
+## under the same walls, is drawn as a fresh build too. Every comparison is with a
+## separate view drawing from nothing, so the view under test keeps what it has
+## remembered from step to step. The new names are read with get()/has_method(),
+## so this file still runs (and fails) before map_view.gd has them.
 
 const FieldGame = preload("res://game/field_game.gd")
 const FieldGrid = preload("res://game/world/field_grid.gd")
 const GroundLook = preload("res://game/world/ground_look.gd")
 const GroundModels = preload("res://game/world/ground_models.gd")
+const MapView = preload("res://game/world/map_view.gd")
 
 var game
+var _old_cache: Dictionary = {}
+
+
+func before_all() -> void:
+	_old_cache = GroundModels.cache_snapshot()
+
+
+func after_each() -> void:
+	# The template cache is shared by every test file: put back what was there.
+	GroundModels.restore_cache(_old_cache)
 
 
 func before_each() -> void:
@@ -50,11 +64,25 @@ func _spread() -> Array:
 	return rows
 
 
-## The fingerprint after the same list is drawn by a fresh full build.
+## A separate view on the same map that draws the same list from nothing: the view
+## under test is never reset, so a wrong memory left by one step shows in a later one.
+## It stays out of the tree (its _process wants a whole stop); meshes need no tree.
+func _fresh_view():
+	var fresh = autofree(MapView.new())
+	fresh.grid = game.view.grid
+	fresh.levels = game.view.levels.duplicate()
+	for lv: int in game.view.level_roots:
+		if is_instance_valid(game.view.level_roots[lv]):
+			var root := Node3D.new()
+			fresh.add_child(root)
+			fresh.level_roots[lv] = root
+	fresh.update_ground(game.ground_items)
+	return fresh
+
+
+## The fingerprint of the same list drawn by a fresh full build.
 func _fresh_fingerprint() -> int:
-	game.view.reset_ground()
-	game.view.update_ground(game.ground_items)
-	return int(game.view.ground_fingerprint())
+	return int(_fresh_view().ground_fingerprint())
 
 
 func _chunk_meshes() -> Dictionary:
@@ -127,10 +155,10 @@ func test_picks_drops_and_furniture_in_any_order_draw_as_a_full_build() -> void:
 			for id: String in ["knife", "can_beans"]:
 				game.ground_items.append({"id": id, "n": 1, "pos": at})
 		game.view.update_ground(game.ground_items)
-		var drawn: Dictionary = game.view.drawn_ground(game.ground_items).duplicate(true)
-		var fingerprint: int = int(game.view.ground_fingerprint())
-		assert_eq(_fresh_fingerprint(), fingerprint, "step %d" % step)
-		assert_eq(game.view.drawn_ground(game.ground_items), drawn, "step %d: the same table to pick from" % step)
+		var fresh = _fresh_view()
+		assert_eq(int(fresh.ground_fingerprint()), int(game.view.ground_fingerprint()), "step %d" % step)
+		assert_eq(game.view.drawn_ground(game.ground_items), fresh.drawn_ground(game.ground_items),
+			"step %d: the same table to pick from" % step)
 
 
 func test_a_thing_across_a_chunk_edge_is_drawn_once_with_its_whole_rim() -> void:
@@ -205,3 +233,104 @@ func test_the_same_list_makes_nothing_again() -> void:
 	var after: Dictionary = _chunk_meshes()
 	for key: Variant in before:
 		assert_true(is_same(before[key][0], after[key][0]), "chunk %s kept" % str(key))
+
+
+## A one-triangle knife template as baked (vertex alpha 0, on the floor), `length`
+## long, in `colour`: a swap to another colour keeps the name and the size.
+func _knife_template(colour: Color, length: float = 0.8) -> ArrayMesh:
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for vertex: Vector3 in [Vector3(-length / 2.0, 0, -0.2), Vector3(length / 2.0, 0, -0.2), Vector3(0, 0.1, 0.2)]:
+		surface.set_normal(Vector3.UP)
+		surface.set_color(colour)
+		surface.add_vertex(vertex)
+	return surface.commit()
+
+
+const KNIFE_A := Color(0.5, 0.4, 0.3, 0)
+const KNIFE_B := Color(0.1, 0.8, 0.2, 0)
+
+
+func test_a_template_swapped_under_the_same_name_and_size_is_drawn_new() -> void:
+	if not _ready_api():
+		return
+	assert_true(GroundModels.cache_template("knife", _knife_template(KNIFE_A)))
+	game.ground_items.assign([_row("knife", Vector2i(2, 2))])
+	game.view.update_ground(game.ground_items)
+	assert_eq(game.view.drawn_ground(game.ground_items)[0]["model"], "knife", "drawn from the cached template")
+	var old_print: int = _fresh_fingerprint()
+	assert_eq(int(game.view.ground_fingerprint()), old_print)
+	assert_true(GroundModels.cache_template("knife", _knife_template(KNIFE_B)))
+	var new_print: int = _fresh_fingerprint()
+	assert_ne(new_print, old_print, "the other colour shows in a fresh build")
+	game.view.update_ground(game.ground_items)
+	assert_eq(int(game.view.ground_fingerprint()), new_print, "the same list draws the new template")
+	var made: Dictionary = _chunk_meshes()
+	game.view.update_ground(game.ground_items)
+	var again: Dictionary = _chunk_meshes()
+	for key: Variant in made:
+		assert_true(is_same(made[key][0], again[key][0]), "and then makes nothing again")
+
+
+func test_a_swapped_template_is_not_kept_when_another_chunk_changes() -> void:
+	if not _ready_api():
+		return
+	assert_true(GroundModels.cache_template("knife", _knife_template(KNIFE_A)))
+	game.ground_items.assign([_row("knife", Vector2i(2, 2))])
+	game.view.update_ground(game.ground_items)
+	assert_true(GroundModels.cache_template("knife", _knife_template(KNIFE_B)))
+	# A drop in a far chunk: the knife's own chunk holds the same values as before.
+	game.ground_items.append(_row("can_beans", Vector2i(50, 35)))
+	game.view.update_ground(game.ground_items)
+	assert_eq(int(game.view.ground_fingerprint()), _fresh_fingerprint(), "the knife's chunk is made with the new template")
+
+
+func test_a_template_of_another_size_moves_the_table_to_pick_from() -> void:
+	if not _ready_api():
+		return
+	assert_true(GroundModels.cache_template("knife", _knife_template(KNIFE_A)))
+	game.ground_items.assign([_row("knife", Vector2i(2, 2)), _row("knife", Vector2i(2, 2)), _row("can_beans", Vector2i(2, 2))])
+	game.view.update_ground(game.ground_items)
+	assert_true(GroundModels.cache_template("knife", _knife_template(KNIFE_A, 1.4)))
+	var table: Dictionary = game.view.drawn_ground(game.ground_items)
+	var fresh = _fresh_view()
+	assert_eq(table, fresh.drawn_ground(game.ground_items), "placed and picked as a fresh build")
+	assert_almost_eq(float(table[0]["size"].x), 1.4, 0.001, "the longer knife")
+	assert_eq(int(game.view.ground_fingerprint()), int(fresh.ground_fingerprint()))
+
+
+func test_a_map_put_under_drawn_things_opens_their_rims_to_the_sky() -> void:
+	if not _ready_api():
+		return
+	# Drawn with no map: nothing blocks and no rim is open to the sky.
+	game.view.grid = null
+	game.view.levels = {}
+	game.ground_items.assign([{"id": "can_beans", "n": 1, "pos": Vector3(60.9, 0, 7.5)}])
+	game.view.update_ground(game.ground_items)
+	var without: int = int(game.view.ground_fingerprint())
+	# An open map: the same cells are free, so placement alone does not change.
+	var open := FieldGrid.new(64, 16)
+	game.view.grid = open
+	game.view.levels = {0: open}
+	var fresh_print: int = _fresh_fingerprint()
+	assert_ne(fresh_print, without, "under the open sky a fresh build draws the rim otherwise")
+	game.view.update_ground(game.ground_items)
+	assert_eq(int(game.view.ground_fingerprint()), fresh_print, "the new map's sky reaches the rim")
+	game.view.update_ground(game.ground_items)
+	assert_eq(int(game.view.ground_fingerprint()), fresh_print, "and stays")
+
+
+func test_a_cell_taken_under_a_roof_darkens_its_rim_as_a_fresh_build() -> void:
+	if not _ready_api():
+		return
+	var cell := Vector2i(30, 20)
+	game.ground_items.assign([_row("can_beans", cell)])
+	game.view.update_ground(game.ground_items)
+	var open_print: int = int(game.view.ground_fingerprint())
+	# Its walls stay as they were; the cell becomes a building's (the grid's revision bumps).
+	game.view.grid.building[game.view.grid.index(cell)] = 0
+	game.view.grid.refresh_cell(cell)
+	var fresh_print: int = _fresh_fingerprint()
+	assert_ne(fresh_print, open_print, "indoors a fresh build draws the rim otherwise")
+	game.view.update_ground(game.ground_items)
+	assert_eq(int(game.view.ground_fingerprint()), fresh_print)
