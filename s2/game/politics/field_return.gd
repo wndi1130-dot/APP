@@ -862,7 +862,9 @@ static func _close_field_stop(g: Dictionary, t: Dictionary, departure: Dictionar
 	var notes: Array = ["필드에서 돌아왔다."]
 	var stock: Dictionary = receipt["stock"]
 	var gains: Dictionary = {}
-	for key: String in ["coal", "food", "medicine", "luxury"]:
+	# The symbol too: the guard's field fetch (FETCH_WANT.guard) is judged on it and the stop result shows it.
+	# apply_field_return has already added it to g.symbols (S1 closeFieldStop, the same).
+	for key: String in ["coal", "food", "medicine", "luxury", "symbol"]:
 		if float(stock.get(key, 0)) > 0:
 			gains[key] = stock[key]
 	var gone: Array = (receipt["people"]["dead"] as Array) + (receipt["people"]["missing"] as Array) + (receipt["people"]["leftBehind"] as Array)

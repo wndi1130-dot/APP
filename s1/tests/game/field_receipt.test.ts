@@ -6,7 +6,8 @@ import { advance, chooseCard, viewCard } from '../../src/game';
 import { createGame, drawPerson, isGone, PROFILES } from '../../src/game/state';
 import type { Game } from '../../src/game/state';
 import { crewNames } from '../../src/game/turn';
-import { COMMS, COMM_NAME, REP_AGE, TRAIT_BAN } from '../../src/game/data';
+import { COMMS, COMM_NAME, FETCH_WANT, REP_AGE, TRAIT_BAN } from '../../src/game/data';
+import { readSave } from '../../src/ui/repro';
 import type { Comm } from '../../src/game/data';
 import { nextRandom } from '../../src/core/rng';
 import { enableDark, repGone } from '../../src/game/dark/state';
@@ -447,6 +448,72 @@ describe('필드에 남겨진 대표 승계(사용자 답 2026-10-29)', () => {
     expect(g.dark!.rng).toEqual(expected.dark!.rng);
     expect(g.usedProfiles).toEqual(expected.usedProfiles);
     expect(g.journal).toContainEqual(expected.journal.at(-1));
+  });
+});
+
+describe('필드가 닫은 정차의 현장 조달 약속(경비대 상징물, 코디 판정 11-08 버그로 고침)', () => {
+  /** 첫 정차에 선 판에서 약속을 모두 지우고 한 칸에 이번 정차가 기한인 현장 조달 약속을 건다. */
+  function fetchAt(c: Comm): Game {
+    const g = createGame(SEED);
+    for (let i = 0; i < 80 && !(g.phase === 'stop' && g.stop && !g.stop.done); i += 1) {
+      if (g.cards.length) { const x = g.cards[0]; chooseCard(g, x.uid, viewCard(g, x).choices.findIndex(y => !y.disabled)); continue; }
+      advance(g);
+    }
+    expect(g.phase).toBe('stop');
+    for (const k of COMMS) g.comms[k].promise = null;
+    const label = `현장 조달: ${FETCH_WANT[c].label}`;
+    g.comms[c].promise = { kind: 'fetch', cond: { kind: 'target', label: FETCH_WANT[c].label, now: false }, label, due: g.seg, madeSession: 0 };
+    return g;
+  }
+
+  /** 아무도 잃지 않은 필드 귀환 하나로 지금 정차를 닫는다. */
+  function closeWith(g: Game, stock: FieldReceipt['stock']): void {
+    const departure: FieldDeparture = { ...dep(), segment: g.seg, domestic: false, promises: [], roster: [] };
+    const receipt: FieldReceipt = {
+      ...read<FieldReceipt>('case3_nosymbol_kept.json'), stock, symbol: null, fieldPromises: [],
+      people: { sent: [], injured: [], bitten: [], dead: [], leftBehind: [], missing: [], rescued: [] },
+    };
+    expect(applyFieldReturn(g, departure, receipt).status).toBe('applied');
+    expect(g.stop!.done).toBe(true);
+  }
+
+  it('상징물 하나를 들고 오면 경비대 약속을 지킨다: 지킴 + 관계 +10, 정차 결과에 상징물 1, 열차 상징물은 한 번만 는다', () => {
+    const g = fetchAt('guard');
+    const kept = g.stats.promisesKept, broken = g.stats.promisesBroken, symbols = g.symbols, rel = g.comms.guard.rel;
+    closeWith(g, { coal: 2, symbol: 1 });
+    expect(g.stats.promisesKept).toBe(kept + 1);
+    expect(g.stats.promisesBroken).toBe(broken);
+    expect(g.comms.guard.promise).toBeNull();
+    expect(g.comms.guard.rel).toBeGreaterThan(rel);
+    expect(g.stop!.result!.gains).toEqual({ coal: 2, symbol: 1 });
+    expect(g.symbols).toBe(symbols + 1);
+    expect(g.journal).toContainEqual({ seg: g.seg, text: `${COMM_NAME.guard}과(와)의 약속을 지켰다: 현장 조달: ${FETCH_WANT.guard.label}.`, tone: 'good' });
+  });
+
+  it('상징물 없이 돌아오면 경비대 약속은 어김이다', () => {
+    const g = fetchAt('guard');
+    const kept = g.stats.promisesKept, broken = g.stats.promisesBroken;
+    closeWith(g, { coal: 2 });
+    expect(g.stats.promisesKept).toBe(kept);
+    expect(g.stats.promisesBroken).toBe(broken + 1);
+    expect(g.stop!.result!.gains).toEqual({ coal: 2 });
+  });
+
+  it('다른 칸 약속(뒷칸 식량 10)은 상징물이 섞여도 판정이 같다', () => {
+    for (const [stock, keep] of [[{ food: 10 }, true], [{ food: 10, symbol: 1 }, true], [{ food: 9, symbol: 1 }, false]] as const) {
+      const g = fetchAt('tail');
+      const kept = g.stats.promisesKept, broken = g.stats.promisesBroken;
+      closeWith(g, { ...stock });
+      expect([g.stats.promisesKept - kept, g.stats.promisesBroken - broken]).toEqual(keep ? [1, 0] : [0, 1]);
+    }
+  });
+
+  it('정차 결과에 상징물 칸이 없던 옛 저장도 그대로 읽힌다', () => {
+    const g = fetchAt('guard');
+    closeWith(g, { coal: 2, symbol: 1 });
+    const old = JSON.parse(JSON.stringify(g)) as Game;
+    delete old.stop!.result!.gains.symbol;
+    expect(readSave(old).ok).toBe(true);
   });
 });
 
