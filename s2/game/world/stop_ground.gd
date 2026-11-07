@@ -166,7 +166,7 @@ static func widen_view(data: Dictionary, rows: int = -1, cols: int = -1) -> Dict
 	out["stop_view_rows"] = rows
 	out["stop_view_cols"] = cols
 	out["stop_view_rule"] = VIEW_RULE
-	MapRing.finish_flee_exit(out, Rect2i(cols, rows, old.width, old.height))
+	MapRing.finish_flee_exit(out, Rect2i(cols, rows, old.width, old.height), false, true)
 	return out
 
 
@@ -329,7 +329,7 @@ static func _outlying(data: Dictionary, run_seed: int, target_m: float, minimum_
 	var left: int = length if direction < 0 else 0
 	# Which anchors the map set itself, told apart from the worked-out ones on the map as it was.
 	var own: Dictionary = {}
-	var was_worked: Dictionary = FieldMaps.anchors(data)
+	var was_worked: Dictionary = FieldMaps.anchors(data, true)
 	var was_anchors: Dictionary = data.get("anchors", {})
 	for key: String in was_anchors:
 		own[key] = not was_worked.has(key) or was_anchors[key] != was_worked[key]
@@ -371,7 +371,7 @@ static func _outlying(data: Dictionary, run_seed: int, target_m: float, minimum_
 	out["boarding"] = [out["platform"]] + FieldMaps.side_strips(out, out["platform"])
 	out["unloading"] = [out["unload"]] + FieldMaps.side_strips(out, out["unload"])
 	var anchors: Dictionary = out.get("anchors", {})
-	var worked: Dictionary = FieldMaps.anchors(out)
+	var worked: Dictionary = FieldMaps.anchors(out, true)
 	for key: String in TRAIN_ANCHORS:
 		if own.get(key, false):
 			anchors[key] += Vector2i(dx, 0)
@@ -386,7 +386,7 @@ static func _outlying(data: Dictionary, run_seed: int, target_m: float, minimum_
 		else:
 			anchors.erase(key)
 	out["anchors"] = anchors
-	MapRing.finish_flee_exit(out, Rect2i(left, 0, old.width, old.height), bool(own.get("flee_exit", false)))
+	MapRing.finish_flee_exit(out, Rect2i(left, 0, old.width, old.height), bool(own.get("flee_exit", false)), true)
 	return out
 
 

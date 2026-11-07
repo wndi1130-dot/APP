@@ -144,7 +144,7 @@ static func build_from(script: Script, band: String = "") -> Dictionary:
 		# The lights people left: the grown map's share by its whole area, the
 		# ones planned on the stop map kept where they are (T0-9).
 		NightLights.extend(grown)
-		MapRing.finish_flee_exit(grown)
+		MapRing.finish_flee_exit(grown, Rect2i(), false, true)
 		return grown
 	var data: Dictionary = _build_plain(script, band)
 	if not MapRing.skip_paths:
@@ -274,17 +274,18 @@ static func cars_of(train: Rect2i) -> Array:
 ## Where things head when a map does not say: "horde_home" (a horde with no
 ## sound to follow: the middle door of the train's lower side, or the upper
 ## side's), "whistle" (the engine end of the train) and "flee_exit" (the cell
-## on the map's edge farthest from the train that people can walk); "engine"
+## on the reachable map edge farthest from the train doors); "engine"
 ## is where the idling engine is heard from. A train with doors on both sides
 ## has "horde_home_upper" too: what comes from above the train heads there.
-static func anchors(d: Dictionary) -> Dictionary:
+# 후처리 중에도 부르므로 캐시는 최신이라고 확인한 호출자만 사용한다.
+static func anchors(d: Dictionary, walk_cache_ready: bool = false) -> Dictionary:
 	var g = d["grid"]
 	var home: Vector2i = MapRing.anchor_home(d)
 	var whistle: Vector2i = home
 	if d.has("train"):
 		var train: Rect2i = d["train"]
 		whistle = Vector2i(clampi(train.end.x - 6, 0, g.width - 1), clampi(train.end.y, 0, g.height - 1))
-	var edge: Variant = MapRing.farthest_walkable_edge(g, home)
+	var edge: Variant = MapRing.farthest_reachable_edge(g, home, walk_cache_ready)
 	var exit: Vector2i = edge if edge is Vector2i else home
 	# The engine is heard from the cab, a little in from the whistle's end.
 	var engine: Vector2i = whistle

@@ -459,7 +459,7 @@ static func _build(data: Dictionary, spot: Dictionary, rng: RandomNumberGenerato
 	g.refresh_paths()
 	var inner := Rect2i(STRIP if side == 3 else 0, STRIP if side == 0 else 0,
 		g.width - (STRIP if side % 2 == 1 else 0), g.height - (STRIP if side % 2 == 0 else 0))
-	MapRing.finish_flee_exit(data, inner)
+	MapRing.finish_flee_exit(data, inner, false, true)
 	# For the ground shade under the trees (mood, fx): the belt is darkest, the sparse woods less.
 	spot["belt"] = belt
 	spot["woods"] = woods
