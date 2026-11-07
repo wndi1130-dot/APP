@@ -11,6 +11,45 @@ const EPS: float = 0.000001
 var fields: Array = []
 
 
+func test_581_resume_keeps_hysteresis_risk_and_fire_clocks_on_first_tick() -> void:
+	var game = _game()
+	var p = game.player
+	p.worn.clear()
+	game.weather.ambient_c = -20.0
+	game.weather.wind = 0.0
+	p.heat.restore({"heat": 90.0, "wet": 0.8, "cold_stage": 2, "hand_risk": 50.0,
+		"fire_warm_stacks": 2, "fire_charge_s": 12.5, "fire_decay_s": 42.0,
+		"cold_frozen_s": 120.0, "cold_risk_units": 0.5,
+		"frozen_risk_block_s": 120.0, "frozen_block_weighted_s": 60.0,
+		"wet_risk_block_s": 30.0, "wet_block_weighted_s": 15.0, "wet_risk_given": false})
+	var saved: Dictionary = _saved(game)
+	var resumed = _game(FieldSave.resume_opts(saved))
+	assert_eq(resumed.player.heat.get("cold_stage"), 2)
+	assert_eq(resumed.player.body.cold_level, 2)
+	assert_almost_eq(float(resumed.player.heat.get("cold_frozen_s")), 120.0, EPS)
+	assert_almost_eq(float(resumed.player.get("cold_severity")), 1.0, EPS, "옷과 날씨 복원 후 S 재계산")
+	_same(resumed.player.heat.save_of(), p.heat.save_of(), "581 restore")
+	game._update_person(p, STEP)
+	resumed._update_person(resumed.player, STEP)
+	_same(resumed.player.heat.save_of(), p.heat.save_of(), "581 first tick")
+	_same(resumed.player.body.save_of(), p.body.save_of(), "581 body first tick")
+
+
+func test_581_legacy_heat_gets_defaults_without_inventing_exposure() -> void:
+	var game = _game()
+	game.player.heat.heat = 90.0
+	var saved: Dictionary = _saved(game)
+	for row: Dictionary in saved["people"]:
+		row["heat"] = {"heat": 90.0, "wet": 0.0}
+	var resumed = _game(FieldSave.resume_opts(saved))
+	for p in resumed.people:
+		assert_eq(p.cold_level(), 1)
+		assert_eq(p.body.cold_level, 1)
+		for key in ["hand_risk", "fire_warm_stacks", "fire_charge_s", "fire_decay_s", "cold_frozen_s", "cold_risk_units", "frozen_risk_block_s", "frozen_block_weighted_s", "wet_risk_block_s", "wet_block_weighted_s"]:
+			assert_almost_eq(float(p.heat.get(key)), 0.0, EPS, key)
+		assert_false(bool(p.heat.get("wet_risk_given")))
+
+
 func after_each() -> void:
 	for game in fields:
 		if is_instance_valid(game):

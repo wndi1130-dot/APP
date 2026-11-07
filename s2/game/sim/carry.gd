@@ -4,6 +4,14 @@ extends RefCounted
 const W = preload("res://game/sim/weapons.gd")
 const FieldItems = preload("res://game/sim/field_items.gd")
 
+# 581 OK-5, 설계 4.3. 한도·무게·줍기에 잇는 것은 loot-feel 몫이다.
+const COLD_LIMIT_LOSS := [0.0, 0.0, 0.10, 0.20]
+
+
+static func cold_carry_limit_factor(severity: float, stage: int) -> float:
+	var strength := clampf(severity, 0.0, 1.0) if is_finite(severity) else 0.0
+	return 1.0 - strength * float(COLD_LIMIT_LOSS[clampi(stage, 0, 3)])
+
 const BAGS: Dictionary = {
 	"pockets": {"name": "주머니만", "limit": 3, "relief": 0.0},
 	"pack": {"name": "배낭", "limit": 8, "relief": 0.3},

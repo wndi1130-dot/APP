@@ -5,6 +5,26 @@ const Stamina = preload("res://game/sim/stamina.gd")
 const Person = preload("res://game/actors/person.gd")
 
 
+func test_581_fatigue_breath_and_rest_are_separate() -> void:
+	for stage in 4:
+		for severity in [0.0, 0.5, 1.0]:
+			var ctx := {"cold_level": stage, "cold_severity": severity}
+			var fatigue: float = 1.0 + severity * ([1.0, 1.0, 1.25, 1.80][stage] - 1.0)
+			var breath: float = 1.0 + severity * ([1.0, 1.0, 1.10, 1.15][stage] - 1.0)
+			assert_almost_eq(Stamina.fatigue_mult(ctx), fatigue, 0.0000001)
+			assert_almost_eq(Stamina.breath_mult(ctx), breath, 0.0000001)
+			ctx["indoor_rest"] = true
+			var rest: Vector2 = Stamina.advance(0.5, 0.2, 1.0, ctx)
+			var recovery: float = 1.0 + severity * ([1.0, 1.0, 0.75, 0.50][stage] - 1.0)
+			assert_almost_eq(rest.x, 0.5 - Stamina.REST_RECOVER * recovery, 0.0000001)
+			assert_almost_eq(rest.y, 0.2 + Stamina.BREATH_REST, 0.0000001)
+	assert_eq(Stamina.fatigue_mult({"cold_level": 3}), 1.0)
+	assert_eq(Stamina.breath_mult({"cold_level": 3}), 1.0)
+	var loaded := {"carry_state": 2, "cold_level": 3, "cold_severity": 0.5, "crouched": true, "torso_effort": 1.2}
+	assert_almost_eq(Stamina.fatigue_mult(loaded), 1.6 * 1.4, 0.0000001)
+	assert_almost_eq(Stamina.breath_mult(loaded), 1.5 * 1.075 * 1.5 * 1.2, 0.0000001)
+
+
 func test_running_preserves_base_rates() -> void:
 	var b := Body.new()
 	b.tick(1.0, {"running": true})
@@ -14,9 +34,10 @@ func test_running_preserves_base_rates() -> void:
 
 func test_load_and_cold_raise_cost_without_double_counting_fatigue() -> void:
 	var b := Body.new()
-	b.tick(1.0, {"running": true, "carry_state": 2, "cold_level": 1})
+	# 581: 2단계 S=1에서 지침 1.25와 숨 1.10을 구분한다.
+	b.tick(1.0, {"running": true, "carry_state": 2, "cold_level": 2, "cold_severity": 1.0})
 	assert_almost_eq(b.exhaustion, 0.004 * 1.6 * 1.25, 0.00001)
-	assert_almost_eq(b.breath, 1.0 - 0.12 * 1.5 * 1.25, 0.00001)
+	assert_almost_eq(b.breath, 1.0 - 0.12 * 1.5 * 1.10, 0.00001)
 
 
 func test_walking_recovers_a_quarter_and_rest_recovers_in_full() -> void:

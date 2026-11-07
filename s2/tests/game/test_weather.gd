@@ -1,6 +1,49 @@
 extends "res://addons/gut/test.gd"
 
 const Weather = preload("res://game/sim/weather.gd")
+const FieldGame = preload("res://game/field_game.gd")
+const Heat = preload("res://game/sim/body_heat.gd")
+const FieldGrid = preload("res://game/world/field_grid.gd")
+const BareLine = preload("res://tests/game/fixtures/bare_line_map.gd")
+
+
+func test_581_short_blizzard_tick_cools_by_formula_without_setting_sixty() -> void:
+	var game = FieldGame.new()
+	game.opts = {"seed": 4, "auto_pause": false, "arrive": false, "raiders": false}
+	game.map_script = BareLine
+	add_child_autofree(game)
+	game.set_process(false)
+	game.weather = Weather.new(["blizzard"], -14.0)
+	game.data["stoves"].clear()
+	game.data["lights"].clear()
+	game.data["spots"].erase("water_tower")
+	var p = game.player
+	p.stop()
+	p.heat.heat = 100.0
+	p.heat.wet = 0.0
+	assert_false(game.grid_at(p.position).indoor(FieldGrid.cell_of(p.position)))
+	var rate := Heat.loss_rate({"ambient_c": -14.0, "warmth": 1.0, "windproof": 0.5, "wind": game.weather.wind}, 0.0)
+	game._update_person(p, 0.1)
+	assert_gt(p.heat.heat, 99.0, "581: 눈보라가 온기를 60으로 대입하지 않는다")
+	assert_almost_eq(p.heat.heat, 100.0 - rate * 0.1, 0.000001)
+
+
+func test_581_small_fire_uses_existing_on_state_and_three_cells() -> void:
+	var game = FieldGame.new()
+	game.opts = {"seed": 4, "auto_pause": false, "arrive": false, "raiders": false}
+	game.map_script = BareLine
+	add_child_autofree(game)
+	game.set_process(false)
+	var cell := FieldGrid.cell_of(game.player.position)
+	var center := FieldGrid.center(cell)
+	var light := {"kind": "campfire", "cell": cell, "when": "dusk", "from_min": 100000.0}
+	game.data["lights"] = [light]
+	assert_false(game.near_small_fire(center), "꺼진 불빛은 회복을 주지 않는다")
+	light["when"] = "always"
+	assert_true(game.near_small_fire(center + Vector3(3.0, 0, 0)))
+	assert_false(game.near_small_fire(center + Vector3(3.001, 0, 0)))
+	light["kind"] = "headlights"
+	assert_false(game.near_small_fire(center), "전조등을 작은 불로 보지 않는다")
 
 
 func test_sulechow_default_fog_and_snow() -> void:

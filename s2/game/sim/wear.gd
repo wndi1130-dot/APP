@@ -158,6 +158,9 @@ const STATE_WORDS: Array[String] = ["멀쩡", "해짐", "너덜"]
 ## of its warmth a garment worn through has lost.
 const WORN_WEIGHT_SHARE: float = 0.3
 const WORN_WARMTH_LOSS: float = 0.5
+# 581 OK-9, 설계 3.1. 03 C 해짐·구멍 변경과 3-1-18 젖음 변경은 제외한다.
+const WARMTH_POWER := 1.5
+const LAYER_WARMTH := 0.04
 ## Sweat (survival_detail 1장): dressed warmer than this, running or at work
 ## soaks one from the inside, so much a second, never past this (under the
 ## carry.gd 「soaked」 line, so sweat alone adds no load). New values.
@@ -287,14 +290,48 @@ static func keep_when(id: String, wet: float) -> float:
 	return 1.0 - clampf(wet, 0.0, 1.0) * (1.0 - float(WET_KEEP.get(stuff, 1.0)))
 
 
-## What everything worn gives body_heat.gd as warmth, wet as one is now (its
-## own limit 1.2 still holds). Dry and new, what everyone goes out in gives 0.8.
+## 581: 실제 겹의 상한 없는 합. 몸과 옷은 여전히 같은 젖음 입력을 받는다.
 static func warmth(p, wet: float) -> float:
 	var w := 0.0
 	for g: Dictionary in worn_list(p):
-		var worn_through: float = clampf(float(g.get("wear", 0.0)), 0.0, 1.0)
-		w += float(g.get("warmth", 0.0)) * keep_when(String(g.get("id", "")), wet) * (1.0 - WORN_WARMTH_LOSS * worn_through)
+		w += garment_warmth(g, wet)
 	return w
+
+
+static func garment_warmth(g: Dictionary, wet: float) -> float:
+	if g.is_empty() or not is_finite(wet):
+		return 0.0
+	var raw: Variant = g.get("warmth", 0.0)
+	var damage: Variant = g.get("wear", 0.0)
+	if not (raw is float or raw is int) or not (damage is float or damage is int):
+		return 0.0
+	if not is_finite(float(raw)) or not is_finite(float(damage)) or float(raw) < 0.0:
+		return 0.0
+	return (pow(float(raw), WARMTH_POWER) + LAYER_WARMTH) * keep_when(String(g.get("id", "")), wet) * (1.0 - WORN_WARMTH_LOSS * clampf(float(damage), 0.0, 1.0))
+
+
+static func reference_warmth() -> float:
+	var total := 0.0
+	for slot: String in DEFAULT:
+		var raw := float(KINDS[DEFAULT[slot]].get("warmth", 0.0))
+		total += pow(raw, WARMTH_POWER) + LAYER_WARMTH
+	return total
+
+
+## 공통 젖음에 대한 보온은 선형이다. 두 끝값을 주면 긴 틱도 같은 곡선을 적분한다.
+static func heat_inputs(p) -> Dictionary:
+	var dry := warmth(p, 0.0)
+	return {"warmth_dry": dry, "warmth_wet_loss": maxf(0.0, dry - warmth(p, 1.0)),
+		"warmth_reference": reference_warmth(), "windproof": windproof(p),
+		"glove_warmth": float(occupant(p, "hands").get("warmth", 0.0))}
+
+
+## 581은 땀 규칙을 바꾸지 않는다. 기존 SWEAT_AT의 단위(원보온 합)를 보존한다.
+static func _sweat_warmth(p) -> float:
+	var total := 0.0
+	for g: Dictionary in worn_list(p):
+		total += float(g.get("warmth", 0.0)) * (1.0 - WORN_WARMTH_LOSS * clampf(float(g.get("wear", 0.0)), 0.0, 1.0))
+	return total
 
 
 ## The outermost layer over the body, {} for none.
@@ -627,7 +664,7 @@ static func wet_gain(p, delta: float, rain: bool, working: bool) -> float:
 	if rain:
 		gain += RAIN_WET * (1.0 - clampf(water(p), 0.0, 1.0)) * delta
 	var wet: float = float(p.heat.wet)
-	if working and wet < SWEAT_MOST and warmth(p, 0.0) > SWEAT_AT:
+	if working and wet < SWEAT_MOST and _sweat_warmth(p) > SWEAT_AT:
 		gain += minf(SWEAT_RATE * delta, SWEAT_MOST - wet)
 	return gain
 

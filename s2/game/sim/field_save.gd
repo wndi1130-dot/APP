@@ -23,6 +23,7 @@ const DeadPose = preload("res://game/actors/dead_pose.gd")
 const EatRules = preload("res://game/sim/eat_rules.gd")
 const LungerRules = preload("res://game/sim/lunger_rules.gd")
 const Wear = preload("res://game/sim/wear.gd")
+const BodyHeat = preload("res://game/sim/body_heat.gd")
 const FieldGrid = preload("res://game/world/field_grid.gd")
 const StopForm = preload("res://game/sim/stop_form.gd")
 const FieldWork = preload("res://game/field_work.gd")
@@ -210,6 +211,8 @@ static func _start_opts(opts: Dictionary) -> Dictionary:
 
 
 static func _person(game, p) -> Dictionary:
+	# 581: 표시 캐시를 단계 주인과 맞춘 뒤 두 사전을 저장한다.
+	p.cold_level()
 	return {
 		"pid": p.pid, "team": p.team, "pos": p.position, "level": game.level_of(p.position), "alive": p.is_alive(),
 		"bag": p.bag, "items": p.items.duplicate(), "hands": p.hands.duplicate(true), "wear": Wear.save_of(p),
@@ -350,6 +353,8 @@ static func _whole(d: Dictionary) -> bool:
 		}):
 			return false
 		if not _person_brain_ok(row):
+			return false
+		if not BodyHeat.saved_ok(row.get("heat", {})):
 			return false
 		if not _counts(row["items"]):
 			return false
@@ -1151,6 +1156,9 @@ static func _apply_exact(game, save: Dictionary) -> void:
 
 
 static func _refresh_restored_view(game) -> void:
+	# 정확 복원·옛 저장 모두 옷과 날씨를 복원한 다음 계산한다. 시계는 전진하지 않는다.
+	for person in game.people:
+		person.refresh_cold(game.weather.ambient_c, game.weather.wind)
 	if game.view == null:
 		return
 	game.view.update_sleds(game.sleds, game.people)

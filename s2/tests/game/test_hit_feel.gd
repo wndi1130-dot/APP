@@ -294,7 +294,8 @@ func test_power_table_uses_actual_body_penalties_and_leaves_inputs_untouched() -
 		var body: BodyState = BodyState.new()
 		body.exhaustion = float(row[2])
 		body.bleed = int(row[3])
-		var ctx: Dictionary = {"strength": int(row[1]), "heavy_coat": true, "cold_level": 3}
+		# 581: 중립 비교가 단계만 0으로 바꿔도 S가 추가 벌점을 남기지 않는다.
+		var ctx: Dictionary = {"strength": int(row[1]), "heavy_coat": true, "cold_level": 3, "cold_severity": 1.0}
 		var before: Dictionary = body.save_of().duplicate(true)
 		var ctx_before: Dictionary = ctx.duplicate(true)
 		var melee: float = HitFeel.body_melee(body, ctx)
