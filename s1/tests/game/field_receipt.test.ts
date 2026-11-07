@@ -508,9 +508,14 @@ describe('필드가 닫은 정차의 현장 조달 약속(경비대 상징물, �
     }
   });
 
-  it('정차 결과에 상징물 칸이 없던 옛 저장도 그대로 읽힌다', () => {
+  // 읽기(readSave)는 지금 정차 결과의 gains 키를 검사하지 않는다. 이 시험은 그 읽기가 나중에 키를 엄하게 보게 바뀌어도
+  // 상징물이 든 새 저장과 없는 옛 저장을 둘 다 받아야 함을 고정한다(점검 569e0732 L1).
+  it('정차 결과 gains에 상징물이 있는 새 저장과 없는 옛 저장이 둘 다 읽힌다', () => {
     const g = fetchAt('guard');
     closeWith(g, { coal: 2, symbol: 1 });
+    const fresh = JSON.parse(JSON.stringify(g)) as Game;
+    expect(fresh.stop!.result!.gains).toEqual({ coal: 2, symbol: 1 });
+    expect(readSave(fresh).ok).toBe(true);
     const old = JSON.parse(JSON.stringify(g)) as Game;
     delete old.stop!.result!.gains.symbol;
     expect(readSave(old).ok).toBe(true);

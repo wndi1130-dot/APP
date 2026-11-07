@@ -50,6 +50,9 @@ func _close_with(g: Dictionary, stock: Dictionary) -> Dictionary:
 	for key: String in receipt["people"]:
 		receipt["people"][key] = []
 	receipt["people"]["sent"] = sent
+	# A symbol in the stock comes with the one who carried it home (점검 569e0732 L2): the guard's own here.
+	if int(stock.get("symbol", 0)) > 0:
+		receipt["symbol"] = {"id": "sym_fetch_test", "groupId": "guard", "carriedBy": sent[0]}
 	var result: Dictionary = FieldReturn.apply_field_return(g, t, departure, receipt)
 	assert_eq(result["status"], "applied")
 	var after: Dictionary = result["g"]
@@ -92,8 +95,13 @@ func test_another_car_fetch_is_judged_as_before_with_a_symbol_mixed_in() -> void
 		assert_eq(moved, [1, 0] if bool(case[1]) else [0, 1], str(case[0]))
 
 
-func test_an_old_save_without_the_symbol_in_its_stop_result_still_reads() -> void:
+## read_save does not check a stop result's gain keys today; this pins that it keeps taking both the new board (a
+## symbol in gains) and an old one (none) should that check ever grow stricter (점검 569e0732 L1).
+func test_a_new_save_with_the_symbol_in_its_stop_result_and_an_old_one_without_both_read() -> void:
 	var after := _close_with(_fetch_at("guard"), {"coal": 2, "symbol": 1})
+	var fresh: Dictionary = after.duplicate(true)
+	assert_eq(fresh["stop"]["result"]["gains"], {"coal": 2, "symbol": 1})
+	assert_true(bool(TrainSave.read_save(fresh, _t()).get("ok", false)))
 	var old: Dictionary = after.duplicate(true)
 	(old["stop"]["result"]["gains"] as Dictionary).erase("symbol")
 	assert_true(bool(TrainSave.read_save(old, _t()).get("ok", false)))
