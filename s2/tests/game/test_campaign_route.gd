@@ -128,9 +128,14 @@ class CampaignProbe extends SliceFlow:
 
 class BootProbe extends Boot:
 	var opened: Node = null
+	## false keeps a menu-opened flow out of the tree: a new start would run its intro and write the test slots.
+	var mount: bool = true
 
-	func _start_slice(resume: Dictionary = {}) -> void:
-		opened = _make_slice(resume)
+	# Boot's own _start_slice / _start_campaign run; only the scene switch is caught here.
+	func _open_flow(flow: Node) -> void:
+		opened = flow
+		if not mount:
+			return
 		opened.opts["cinema"] = false
 		opened.opts["map_threads"] = false
 		add_child(opened)
@@ -997,8 +1002,10 @@ func test_boot_keeps_slice_button_and_resumes_campaign_mode() -> void:
 	boot.slice_save_path = SLICE
 	boot.train_save_path = TRAIN
 	boot.field_save_path = FIELD
+	boot.mount = false
 	roots.append(boot)
 	add_child(boot)
+	assert_null(boot.opened, "no save: the menu waits for a choice")
 	var slice_button: Button = boot.find_child("SliceButton", true, false) as Button
 	var campaign_button: Button = boot.find_child("CampaignButton", true, false) as Button
 	assert_not_null(slice_button)
@@ -1006,14 +1013,23 @@ func test_boot_keeps_slice_button_and_resumes_campaign_mode() -> void:
 	if slice_button != null and campaign_button != null:
 		assert_eq(slice_button.text, "슬라이스 흐름(시험)")
 		assert_eq(campaign_button.text, "캠페인(두 정차 시험)")
-		# 저장 3단계 2조각: the menu's new-start buttons go through _on_new_start (it retires a blocked train slot first,
-		# then calls _start_campaign), so the campaign button is wired to that callback bound to "campaign".
-		var wired: bool = false
-		for connection: Dictionary in campaign_button.pressed.get_connections():
-			var callable: Callable = connection["callable"]
-			if callable.get_object() == boot and callable.get_method() == "_on_new_start" and callable.get_bound_arguments() == ["campaign"]:
-				wired = true
-		assert_true(wired, "the campaign button starts a campaign through the new-start callback")
+		# What a press does, not which method the button is wired to: the campaign button opens a new campaign flow.
+		campaign_button.pressed.emit()
+		var campaign: Node = boot.opened
+		assert_not_null(campaign, "the campaign button opens a flow")
+		if campaign != null:
+			roots.append(campaign)
+			assert_eq(campaign.opts.get("mode"), "campaign")
+			assert_eq(campaign.opts.get("resume"), {}, "a new campaign, not a resume")
+		boot.opened = null
+		slice_button.pressed.emit()
+		var slice: Node = boot.opened
+		assert_not_null(slice, "the slice button opens a flow")
+		if slice != null:
+			roots.append(slice)
+			assert_ne(slice.opts.get("mode"), "campaign", "the slice button does not start a campaign")
+		for path: String in [SLICE, TRAIN, FIELD]:
+			assert_false(FileAccess.file_exists(path), "a new start from clean slots writes nothing before its flow runs: %s" % path)
 	_drop(boot)
 	var flow: CampaignProbe = _flow()
 	_to_second(flow)

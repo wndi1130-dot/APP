@@ -303,12 +303,17 @@ func _make_slice(resume: Dictionary = {}) -> Node:
 func _start_campaign() -> void:
 	var flow: Node = _make_slice()
 	flow.opts["mode"] = "campaign"
-	get_tree().change_scene_to_node.call_deferred(flow)
+	_open_flow(flow)
 
 
 func _start_slice(resume: Dictionary = {}) -> void:
+	_open_flow(_make_slice(resume))
+
+
+## The one step that leaves Boot for a slice or campaign flow; tests replace only this step.
+func _open_flow(flow: Node) -> void:
 	# Boot can be in _ready; switch only after the tree has finished adding it.
-	get_tree().change_scene_to_node.call_deferred(_make_slice(resume))
+	get_tree().change_scene_to_node.call_deferred(flow)
 
 
 ## `resume` is the start options of a stop coming back (FieldSave.pick_start_with); none starts a new one.
