@@ -4476,7 +4476,7 @@ func finger_cancel(index: int) -> bool:
 		"pad":
 			_cancel_owned_aim(f)
 			for b in [aim_button, context_button, depart_button, shove_button]:
-				if f["pad"] == b and not (b == aim_button and _pad_held(aim_button)):
+				if f["pad"] == b and not (b == aim_button and _aim_pad_still_down()):
 					b.button_pressed = false
 			if f["pad"] == run_button and run_hold():
 				_run_key_up()
@@ -4497,6 +4497,13 @@ func _pad_held(b: Button) -> bool:
 		if held.get("kind", "") == "pad" and held.get("pad") == b:
 			return true
 	return false
+
+
+## The aim button shows held only while a pad aim is running and some finger still holds the pad. A
+## finger left on the pad after its aim ended or went to a hand cannot restart it, so it keeps the
+## button down no longer (review 41bab8ad L1 and its recheck).
+func _aim_pad_still_down() -> bool:
+	return auto_aim and _pad_held(aim_button)
 
 
 ## Only the gesture that most recently started the aim may end it.
@@ -4867,8 +4874,8 @@ func _pad_move(b: Button, pos: Vector2, f: Dictionary) -> void:
 func _pad_up(b: Button, pos: Vector2, f: Dictionary = {}) -> void:
 	if b == aim_button and not f.is_empty() and not _may_end_aim(f) and not primary_melee(game.player):
 		# The aim went to another finger: this lift ends nothing, but the pad it held is up
-		# unless another finger still holds it (review 41bab8ad L1).
-		if not _pad_held(aim_button):
+		# unless another finger still holds it for a running pad aim (review 41bab8ad L1).
+		if not _aim_pad_still_down():
 			aim_button.button_pressed = false
 		return
 	if _pad_blocked(b):

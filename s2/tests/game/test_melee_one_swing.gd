@@ -1270,6 +1270,22 @@ func test_cancelled_old_aim_pad_keeps_the_button_down_while_another_pad_holds_it
 	assert_false(game.hud.aim_button.button_pressed)
 
 
+## Recheck of 072abe8f: cancelling the aim's owner ends the aim; a finger still left on the pad cannot
+## restart it, so the button comes up rather than looking held with no aim.
+func test_cancelled_aim_owner_pad_lets_the_button_up_though_another_finger_stays() -> void:
+	_field()
+	_gun_for_fingers()
+	var old_at := _pad_press(game.hud.aim_button, 7)
+	_pad_press(game.hud.aim_button, 8)
+	assert_true(game.hud.finger_cancel(8))
+	assert_false(game.player.aim.active, "주인이 취소되면 조준은 끝난다")
+	assert_true(_recorder().shots.is_empty(), "취소는 쏘지 않는다")
+	assert_false(game.hud.aim_button.button_pressed, "조준이 없으면 단추는 올라온다")
+	assert_true(game.hud.finger_up(7, old_at))
+	assert_true(_recorder().shots.is_empty())
+	assert_false(game.hud.aim_button.button_pressed)
+
+
 func _three_point_approach() -> PackedVector3Array:
 	var at: Vector3 = game.player.position
 	var route := PackedVector3Array([at + Vector3(1, 0, 0), at + Vector3(2, 0, 0), at + Vector3(3, 0, 0)])
