@@ -7,10 +7,34 @@ const SENSITIVE_CALLS := ["fwidth", "dFdx", "dFdy", "texture"]
 const UNSUPPORTED_PREFIX := "검사기가 지원하지 않는 구문: "
 const UNSUPPORTED_SHADER_WORDS := ["discard", "while", "for", "do", "break", "continue", "inout", "switch"]
 const WRITE_OPERATORS := ["=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "|=", "^=", "++", "--"]
-const SNOW_FLOW_VALUES := ["thin_snow", "grass_holes", "cover", "grass_share", "local_snow", "fresh", "blow_weather", "blow"]
+const SNOW_FLOW_VALUES := ["thin_snow", "grass_holes", "cover", "grass_share", "local_snow", "fresh", "blow_weather", "blow", "drift_depth", "drift_thin", "banked"]
 # Godot 셰이더 내장 함수 가운데 out 인자로 값을 쓰는 것들(modf·frexp 등) — 대입 토큰 없이도 계약 값을 바꾼다.
 const BUILTIN_OUT_CALLS := ["modf", "frexp", "uaddCarry", "usubBorrow", "umulExtended", "imulExtended"]
 const GRASS_OUTPUT_CALL := "bare_ground(kind,ground_detail,base,world_pos.xz,grain,ground_dx,ground_dy,grass_share)"
+# GRASS_OUTPUT_CALL의 out 인자: 그 문장은 풀 몫의 쓰기로 센다.
+const GRASS_OUTPUT_VALUE := "grass_share"
+# 결정 578 넓은 눈밭 얇은 눈: 셰이더 원문 그대로(시험의 변조 대상), 흐름 계약은 _compact로 비교한다.
+const DRIFT_DEPTH := "drift_depth = is_ground ? smoothstep(0.0, DRIFT_THIN_W, snow_patch - snow_t) : 1.0;"
+const DRIFT_THIN := "float drift_thin = 1.0 - drift_depth;"
+const BANKED := "float banked = smoothstep(0.0, 0.25, max(pile, bank));"
+const GRASS_HOLES := "float grass_holes = grass_share * max(thin_snow, drift_thin) * mix(THIN_SNOW_GRASS_BASE, 1.0, grass_cut);"
+const BANK_GUARD := "grass_holes *= 1.0 - banked;"
+const HOLES_APPLY := "cover *= 1.0 - grass_holes;"
+const DRIFT_COVER := "cover *= 1.0 - 0.3 * drift_thin * (1.0 - grass_share) * (1.0 - banked) * smoothstep(0.25, 0.75, snow_fine);"
+const UNDER_SNOW := "vec3 under_snow = base;"
+const SNOW_PAINT := "base = mix(base, FX_SNOW * mix(1.0, 0.75, wet) * mix(0.97, 1.02, fresh) * mix(1.0, 0.9, drift_thin) * (1.0 + (grain.r - 0.5) * 0.35 * mix(1.3, 0.5, fresh) * wander), cover);"
+# 눈 색을 얹은 뒤의 base 쓰기 전부, 순서대로: 눈가루·서리꽃·상고대·웅덩이·하늘 비침·빗고리·낙엽·구름 그림자.
+# 이 밖의 쓰기(눈 아래 바닥으로 되돌리기 등)는 거절한다(6.1 Sol 44eee868 Medium 3).
+const AFTER_PAINT_BASE_WRITES := [
+	"base = mix(base, FX_SNOW * 1.1, blow * lane * gust * 0.5);",
+	"base = mix(base, FX_RIME, rime * (1.0 - smoothstep(0.08, 0.3, chroma)));",
+	"base = mix(base, FX_RIME, 0.6 * hoar);",
+	"base = mix(base, fx_pool_color(base, under_snow, world_pos.xz, TIME, fx_cold.y, clamp(fx_fall.x, 0.0, 1.0) * (1.0 - fx_cold.y), refl, max(room_px.x, room_px.y)), standing);",
+	"base = mix(base, max(base, fx_sky.rgb * 0.5), wet * level_k * (1.0 - standing) * (paved ? 0.32 : 0.1));",
+	"base += vec3(ring * splash_k * 0.16);",
+	"base = mix(base, leaf_col, leaf * 0.62);",
+	"base *= mix(1.0, fx_cloud_shade(world_pos.xz, TIME), sky);",
+]
 const DECLARATION_QUALIFIERS := ["const", "in", "out", "lowp", "mediump", "highp"]
 const DECLARATION_TYPES := [
 	"bool", "int", "uint", "float", "vec2", "vec3", "vec4", "ivec2", "ivec3", "ivec4",
@@ -580,6 +604,9 @@ func _snow_contract_errors(source: String) -> PackedStringArray:
 		"floatground_cover=smoothstep(-patch_w,patch_w,snow_patch-snow_t);",
 		"floatprop_cover=0.9*smoothstep(snow_t-patch_w,snow_t+patch_w,snow_patch);",
 		"cover=is_ground?0.97*ground_cover:prop_cover;",
+		# 결정 578: 땅 눈 덩어리의 깊이, 소품은 1.0(얇은 가장자리 없음)으로 그대로.
+		"floatdrift_depth=1.0;",
+		_compact(DRIFT_DEPTH),
 	]
 	var errors: PackedStringArray = []
 	for expression: String in required:
@@ -595,7 +622,8 @@ func _grass_base_contract_errors(source: String) -> PackedStringArray:
 	var errors: PackedStringArray = []
 	for expression: String in [
 		"constfloatTHIN_SNOW_GRASS_BASE=0.19;",
-		"floatgrass_holes=grass_share*thin_snow*mix(THIN_SNOW_GRASS_BASE,1.0,grass_cut);",
+		# 결정 578: 덩어리 가장자리의 얇은 띠도 얇은 눈 창과 같은 바탕 풀빛 몫을 쓴다.
+		_compact(GRASS_HOLES),
 	]:
 		if code.count(expression) != 1:
 			errors.append("얇은 눈 바탕 풀빛 식 누락·중복: " + expression)
@@ -603,13 +631,16 @@ func _grass_base_contract_errors(source: String) -> PackedStringArray:
 
 
 func _grass_order_errors(source: String) -> PackedStringArray:
+	# 쌓임 보호(banked)는 구멍 식 앞에서 한 번 계산하고, 풀 밖 얇은 가장자리는 풀 구멍 뒤에 덮임을 줄인다.
 	var code := _compact(_strip_comments(source))
 	var expressions := [
-		"bare_ground(kind,ground_detail,base,world_pos.xz,grain,ground_dx,ground_dy,grass_share)",
+		GRASS_OUTPUT_CALL,
 		"grass_share*=bare_k;",
-		"floatgrass_holes=grass_share*thin_snow*mix(THIN_SNOW_GRASS_BASE,1.0,grass_cut);",
-		"grass_holes*=1.0-smoothstep(0.0,0.25,max(pile,bank));",
-		"cover*=1.0-grass_holes;",
+		_compact(BANKED),
+		_compact(GRASS_HOLES),
+		_compact(BANK_GUARD),
+		_compact(HOLES_APPLY),
+		_compact(DRIFT_COVER),
 	]
 	var errors: PackedStringArray = []
 	var previous := -1
@@ -621,7 +652,8 @@ func _grass_order_errors(source: String) -> PackedStringArray:
 	return errors
 
 
-func _write_statements(tokens: Array[String], pairs: Dictionary, start: int, end: int, name: String, write_errors: Array[String] = []) -> Array[String]:
+func _write_statements(tokens: Array[String], pairs: Dictionary, start: int, end: int, name: String, write_errors: Array[String] = [], starts: Array[int] = []) -> Array[String]:
+	# starts에는 각 문장의 첫 토큰 위치를 같은 순서로 넣는다(눈 색 뒤 쓰기·소비 횟수 판정용).
 	var result: Array[String] = []
 	for i in range(start, end):
 		if tokens[i] != name:
@@ -646,6 +678,7 @@ func _write_statements(tokens: Array[String], pairs: Dictionary, start: int, end
 			first -= 1
 		var last := _statement_end(tokens, pairs, first, end)
 		result.append("".join(PackedStringArray(tokens.slice(first, last))))
+		starts.append(first)
 	return result
 
 
@@ -657,8 +690,11 @@ func _snow_flow_steps() -> Array[Array]:
 		["fresh", "floatfresh=clamp(fx_fall.y,0.0,1.0);", []],
 		["cover", "floatcover=0.0;", []],
 		["local_snow", "floatlocal_snow=0.0;", []],
+		# 결정 578: 눈이 없으면 깊이 1(얇은 가장자리 없음), 결정 전 그림 그대로.
+		["drift_depth", "floatdrift_depth=1.0;", []],
 		["local_snow", "local_snow=clamp(fx_snow*(1.0+snow_shift+1.4*snow_melt*melt),0.0,1.0);", ["if(fx_snow>0.01)"]],
 		["cover", "cover=is_ground?0.97*ground_cover:prop_cover;", ["if(fx_snow>0.01)"]],
+		["drift_depth", _compact(DRIFT_DEPTH), ["if(fx_snow>0.01)"]],
 		["cover", "cover*=smoothstep(0.6,0.9,up)*sky*(1.0-smoothstep(0.08,0.3,chroma));", []],
 		["grass_share", "floatgrass_share=0.0;", []],
 		["", "base=mix(base," + GRASS_OUTPUT_CALL + ",bare_k);", ground],
@@ -670,10 +706,16 @@ func _snow_flow_steps() -> Array[Array]:
 		["cover", "cover=max(cover,1.0*pile*heaped);", ["if(heaped>0.001)"]],
 		["cover", "cover*=1.0-0.9*trodden;", []],
 		["thin_snow", "floatthin_snow=smoothstep(0.25,0.4,local_snow)*(1.0-smoothstep(0.5,0.65,local_snow));", []],
-		["grass_holes", "floatgrass_holes=grass_share*thin_snow*mix(THIN_SNOW_GRASS_BASE,1.0,grass_cut);", []],
-		["grass_holes", "grass_holes*=1.0-smoothstep(0.0,0.25,max(pile,bank));", []],
-		["cover", "cover*=1.0-grass_holes;", []],
-		["", "base=mix(base,FX_SNOW*mix(1.0,0.75,wet)*mix(0.97,1.02,fresh)*(1.0+(grain.r-0.5)*0.35*mix(1.3,0.5,fresh)*wander),cover);", []],
+		# 결정 578: 덩어리 가장자리 띠는 얇은 눈, 쌓임 보호는 풀 구멍과 풀 밖 얇은 가장자리가 함께 쓴다.
+		["drift_thin", _compact(DRIFT_THIN), []],
+		["banked", _compact(BANKED), []],
+		["grass_holes", _compact(GRASS_HOLES), []],
+		["grass_holes", _compact(BANK_GUARD), []],
+		["cover", _compact(HOLES_APPLY), []],
+		["cover", _compact(DRIFT_COVER), []],
+		# 눈 아래 바닥색은 덮임을 다 정한 뒤, 눈 색을 얹기 바로 전에 잡는다(웅덩이 얼음이 비춰 보임).
+		["", _compact(UNDER_SNOW), []],
+		["", _compact(SNOW_PAINT), []],
 		# Same dust computation, now under its uniform-only zero guard.
 		["blow_weather", "floatblow_weather=fresh*smoothstep(0.5,0.9,fx_wind.z);", []],
 		["blow", "floatblow=blow_weather*sky*(1.0-smoothstep(0.08,0.3,chroma));", ["if(blow_weather>0.0)"]],
@@ -685,14 +727,11 @@ func _snow_flow_steps() -> Array[Array]:
 func _snow_flow_errors(tokens: Array[String], pairs: Dictionary, opening: int, closing: int, steps: Array[Array], protected_names: Array = SNOW_FLOW_VALUES) -> PackedStringArray:
 	# 중괄호 경로까지 일치하는 독립 문장만 센다. 무괄호 분기·삼항 안의 식은 문장과 다르다.
 	var errors: PackedStringArray = []
-	var functions := {}
-	for info: Dictionary in _function_headers(tokens, pairs):
-		functions[info["name"]] = true
+	var functions := _out_slots(tokens, pairs)
 	var sites: Array[Dictionary] = []
 	var contexts: Array[String] = []
 	var first := opening + 1
 	var grass_calls := 0
-	var snow_paints := 0
 	for i in range(opening + 1, closing):
 		if tokens[i] == "{":
 			# 빈 블록도 경로 한 칸을 차지하므로 최상위 쓰기로 오인하지 않는다.
@@ -702,14 +741,13 @@ func _snow_flow_errors(tokens: Array[String], pairs: Dictionary, opening: int, c
 			contexts.pop_back()
 			first = i + 1
 		elif tokens[i] == ";":
-			sites.append({"text": "".join(PackedStringArray(tokens.slice(first, i + 1))), "contexts": contexts.duplicate(), "at": first})
+			# end는 문장의 ; 위치다. 읽기 순서 판정이 문장 안 토큰인지 가린다.
+			sites.append({"text": "".join(PackedStringArray(tokens.slice(first, i + 1))), "contexts": contexts.duplicate(), "at": first, "end": i})
 			first = i + 1
 		elif tokens[i] == "return":
 			_unsupported_error(errors, "fragment 조기 종료")
 		if i + 1 >= closing or tokens[i + 1] != "(":
 			continue
-		if i + 4 < closing and tokens[i] == "mix" and tokens[i + 2] == "base" and tokens[i + 3] == "," and tokens[i + 4] == "FX_SNOW":
-			snow_paints += 1
 		if tokens[i] in BUILTIN_OUT_CALLS:
 			# 어느 인자가 out인지 따지지 않고, 계약 값이 인자에 들면 거절한다(6.1 Sol 44eee868 Medium 1).
 			for argument in range(i + 2, int(pairs[i + 1])):
@@ -732,10 +770,21 @@ func _snow_flow_errors(tokens: Array[String], pairs: Dictionary, opening: int, c
 				_unsupported_error(errors, "눈 계약 값을 사용자 함수에 전달: " + tokens[i])
 				_unsupported_error(errors, "보호 값 사용자 함수 전달: " + tokens[argument] + " (" + tokens[i] + ")")
 				break
+	# 6.1 Sol 44eee868 Low 1: 소비는 base 쓰기 문장으로 센다. 결과에 안 쓰이는 mix(base, FX_SNOW, …)
+	# 계산을 소비로 세면 거짓 거절이 된다. 쓰기 문장 안이면 어느 꼴(=, +=, 분기 안)이든 센다.
+	var base_write_errors: Array[String] = []
+	var base_starts: Array[int] = []
+	var base_writes := _write_statements(tokens, pairs, opening + 1, closing, "base", base_write_errors, base_starts)
+	var snow_paints := 0
+	for text: String in base_writes:
+		if text.contains("mix(base,FX_SNOW"):
+			snow_paints += 1
 	# Lying snow and airborne dust are two exact, separately guarded consumers below.
 	if grass_calls != 1 or snow_paints != 2:
 		_unsupported_error(errors, "풀 몫 출력·눈 색 소비 횟수")
 	var previous := -1
+	var paint_end := -1
+	var paint := _compact(SNOW_PAINT)
 	for step: Array in steps:
 		var matches: Array[Dictionary] = []
 		for site: Dictionary in sites:
@@ -748,6 +797,108 @@ func _snow_flow_errors(tokens: Array[String], pairs: Dictionary, opening: int, c
 		if matched["contexts"] != step[2] or int(matched["at"]) <= previous:
 			_unsupported_error(errors, "눈 계약 실행 위치·순서: " + String(step[1]))
 		previous = int(matched["at"])
+		if step[1] == paint:
+			paint_end = int(matched["end"])
+	errors.append_array(_read_order_errors(tokens, opening, closing, sites, steps, protected_names))
+	# 눈 색 문장을 못 찾으면 위 누락 오류가 이미 떨어진다. 뒤 쓰기는 찾은 문장 기준으로만 본다.
+	if paint_end >= 0:
+		errors.append_array(_after_paint_errors(tokens, pairs, paint_end + 1, closing, functions, base_writes, base_starts))
+	return errors
+
+
+func _out_slots(tokens: Array[String], pairs: Dictionary) -> Dictionary:
+	# 함수 이름 → out·inout 인자 자리 번호. 선언된 out 자리만 부른 쪽 값을 쓴다.
+	var outputs := {}
+	for info: Dictionary in _function_headers(tokens, pairs):
+		var slots: Array[int] = []
+		var slot := 0
+		for at in range(int(info["parameters"]), int(info["start"]) - 1):
+			if tokens[at] == ",":
+				slot += 1
+			elif tokens[at] in ["out", "inout"]:
+				slots.append(slot)
+		outputs[info["name"]] = slots
+	return outputs
+
+
+func _call_arguments(tokens: Array[String], pairs: Dictionary, at: int) -> Array[Array]:
+	# at은 함수 이름 토큰. 최상위 쉼표로 나눈 인자마다 [첫 토큰, 끝 다음 토큰]을 낸다.
+	var result: Array[Array] = []
+	var finish: int = pairs[at + 1]
+	var first := at + 2
+	var cursor := first
+	while cursor <= finish:
+		if cursor == finish or tokens[cursor] == ",":
+			result.append([first, cursor])
+			first = cursor + 1
+		elif tokens[cursor] in ["(", "["]:
+			cursor = int(pairs[cursor])
+		cursor += 1
+	return result
+
+
+func _read_order_errors(tokens: Array[String], opening: int, closing: int, sites: Array[Dictionary], steps: Array[Array], protected_names: Array) -> PackedStringArray:
+	# 6.1 Sol 44eee868 Medium 2: 허용된 쓰기라도 첫 소비 뒤로 옮기면(local_snow를 snow_blend 뒤로)
+	# 문장·순서 계약은 그대로인데 소비가 옛 값을 읽는다. 그래서 보호 값은 자기 쓰기 문장 밖에서는
+	# 마지막 쓰기 문장이 끝난 뒤에만 읽는다. 풀 몫은 바닥의 out 호출 문장도 그 값의 쓰기다.
+	var errors: PackedStringArray = []
+	for name: String in protected_names:
+		var writes := {}
+		for step: Array in steps:
+			if step[0] == name:
+				writes[step[1]] = true
+		var spans: Array[Dictionary] = []
+		var last_write := -1
+		for site: Dictionary in sites:
+			var text: String = site["text"]
+			if writes.has(text) or (name == GRASS_OUTPUT_VALUE and text.contains(GRASS_OUTPUT_CALL)):
+				spans.append(site)
+				last_write = maxi(last_write, int(site["end"]))
+		for i in range(maxi(opening + 1, 1), mini(last_write, closing)):
+			if tokens[i] != name or tokens[i - 1] == ".":
+				continue
+			var own := false
+			for site: Dictionary in spans:
+				own = own or (i >= int(site["at"]) and i <= int(site["end"]))
+			if not own:
+				_unsupported_error(errors, "보호 값 마지막 쓰기 전 소비: " + name)
+	return errors
+
+
+func _after_paint_errors(tokens: Array[String], pairs: Dictionary, start: int, closing: int, out_slots: Dictionary, base_writes: Array[String], base_starts: Array[int]) -> PackedStringArray:
+	# 6.1 Sol 44eee868 Medium 3: 눈 색 혼합 바로 뒤 base = under_snow; 로 되돌려도 통과했다.
+	# 눈 색 뒤 base 쓰기는 지금 셰이더의 문장 목록 그대로, 그 순서로만 허용한다.
+	var errors: PackedStringArray = []
+	var expected: Array[String] = []
+	for line: String in AFTER_PAINT_BASE_WRITES:
+		expected.append(_compact(line))
+	var actual: Array[String] = []
+	for at in base_writes.size():
+		if base_starts[at] >= start:
+			actual.append(base_writes[at])
+	if actual != expected:
+		_unsupported_error(errors, "눈 색 뒤 base 쓰기 목록·순서")
+		for text: String in actual:
+			if not expected.has(text):
+				_unsupported_error(errors, "눈 색 뒤 허용되지 않은 base 쓰기: " + text)
+		for text: String in expected:
+			if not actual.has(text):
+				_unsupported_error(errors, "눈 색 뒤 base 쓰기 누락: " + text)
+	# out 인자도 대입 토큰 없이 base를 덮는다. 사용자 함수는 선언된 out 자리만, 내장 함수는 모든 인자를 본다.
+	for i in range(start, closing - 1):
+		if tokens[i + 1] != "(" or not tokens[i].is_valid_identifier():
+			continue
+		var builtin: bool = tokens[i] in BUILTIN_OUT_CALLS
+		var slots: Array = out_slots.get(tokens[i], [])
+		if not builtin and slots.is_empty():
+			continue
+		var arguments := _call_arguments(tokens, pairs, i)
+		for slot in arguments.size():
+			if not builtin and not slots.has(slot):
+				continue
+			for argument in range(int(arguments[slot][0]), int(arguments[slot][1])):
+				if tokens[argument] == "base" and tokens[argument - 1] != ".":
+					_unsupported_error(errors, "눈 색 뒤 base out 호출: " + tokens[i])
 	return errors
 
 
@@ -803,7 +954,7 @@ func _single_assignment_errors(source: String) -> PackedStringArray:
 	var body := "".join(PackedStringArray(tokens.slice(opening + 1, closing)))
 	if not body.contains("cover=is_ground?0.97*ground_cover:prop_cover;"):
 		errors.append("두 눈 덮임 값을 최종 cover에서 사용하지 않음")
-	if not body.contains("floatgrass_holes=grass_share*thin_snow*mix(THIN_SNOW_GRASS_BASE,1.0,grass_cut);"):
+	if not body.contains(_compact(GRASS_HOLES)):
 		errors.append("덤불 마스크를 grass_holes에서 사용하지 않음")
 	return errors
 
@@ -983,8 +1134,10 @@ func test_grass_holes_only_open_in_the_thin_snow_window() -> void:
 		assert_gt(opened, 0.25, "눈이 조금 쌓이며 연속으로 열림")
 		assert_lte(opened, closing)
 		assert_lt(closing, 0.65, "깊은 눈 전에 연속으로 닫힘")
-	assert_true(code.contains("floatgrass_holes=grass_share*thin_snow*mix(THIN_SNOW_GRASS_BASE,1.0,grass_cut);"), "풀 몫이 0이면 구멍도 0")
-	assert_true(code.contains("cover*=1.0-grass_holes;"))
+	# 결정 578: 얇은 눈은 지도 눈 양의 창 또는 덩어리 가장자리 띠, 둘 중 큰 쪽이다.
+	assert_true(code.contains(_compact(DRIFT_THIN)), "가장자리 띠는 깊이의 나머지")
+	assert_true(code.contains(_compact(GRASS_HOLES)), "풀 몫이 0이면 구멍도 0")
+	assert_true(code.contains(_compact(HOLES_APPLY)))
 
 
 func test_grass_holes_follow_and_spare_the_snow_piles() -> void:
@@ -995,7 +1148,9 @@ func test_grass_holes_follow_and_spare_the_snow_piles() -> void:
 	assert_true(code.contains("floatpile=0.0;"), "더미를 계산하지 않은 곳은 0")
 	assert_false(piled.contains("float pile"), "구멍 쪽까지 쓰는 더미를 가리지 않음")
 	assert_true(piled.contains("pile = smoothstep("))
-	assert_true(code.contains("grass_holes*=1.0-smoothstep(0.0,0.25,max(pile,bank));"), "쌓임 0.25 이상에서 구멍 0")
+	assert_true(code.contains(_compact(BANKED)), "쌓임 0.25 이상에서 보호 1")
+	assert_true(code.contains(_compact(BANK_GUARD)), "보호 1이면 구멍 0")
+	assert_true(code.contains(_compact(DRIFT_COVER)), "보호 1이면 풀 밖 얇은 가장자리도 덮임을 줄이지 않음")
 	var holes_at := fragment.find("cover *= 1.0 - grass_holes;")
 	assert_gt(holes_at, fragment.find("cover = max(cover, 1.0 * pile * heaped);"), "벽·연석 더미 뒤에 구멍 적용")
 	assert_lt(fragment.find("float pile = 0.0;"), fragment.find("if (heaped > 0.001) {"))
@@ -1058,10 +1213,12 @@ func test_grass_holes_add_no_noise_or_texture_reads() -> void:
 	assert_eq(code.count("textureGrad("), 3)
 	assert_eq(code.count("textureLod("), 3, "전체 텍스처 읽기 지점은 9회 유지")
 	var fragment := _block(code, "void fragment() {")
+	# 결정 578의 풀 밖 얇은 가장자리 줄도 같은 창 안: 이미 읽은 잔 결(snow_fine)만 다시 쓴다.
 	var start := fragment.find("float thin_snow =")
-	var end := fragment.find("cover *= 1.0 - grass_holes;")
+	var end := fragment.find(UNDER_SNOW)
 	assert_gte(start, 0)
 	assert_gt(end, start)
+	assert_gt(end, fragment.find(DRIFT_COVER), "풀 밖 얇은 가장자리 줄까지 검사")
 	if start < 0 or end <= start:
 		return
 	var holes := fragment.substr(start, end - start)
@@ -1199,8 +1356,8 @@ func test_grass_order_checker_rejects_both_reordered_steps() -> void:
 	# 검사기 시험: 보호를 덮임 반영 뒤로, bare_k 곱을 바닥 호출 앞으로 옮기면 실패한다.
 	var source := _code()
 	assert_eq(_grass_order_errors(source).size(), 0)
-	var protect := "grass_holes *= 1.0 - smoothstep(0.0, 0.25, max(pile, bank));"
-	var apply := "cover *= 1.0 - grass_holes;"
+	var protect := BANK_GUARD
+	var apply := HOLES_APPLY
 	var changed := source.replace(protect, "").replace(apply, apply + "\n" + protect)
 	assert_ne(changed, source)
 	assert_gt(_grass_order_errors(changed).size(), 0)
@@ -1361,7 +1518,8 @@ func test_snow_flow_rejects_changed_or_duplicate_color_consumption() -> void:
 	# 검사기 시험: 쓰기를 그대로 두고 눈 색의 마지막 인자만 지우는 우회도 막는다.
 	var source := _code()
 	assert_eq(_single_assignment_errors(source).size(), 0)
-	var paint := "base = mix(base, FX_SNOW * mix(1.0, 0.75, wet) * mix(0.97, 1.02, fresh) * (1.0 + (grain.r - 0.5) * 0.35 * mix(1.3, 0.5, fresh) * wander), cover);"
+	var paint := SNOW_PAINT
+	assert_true(source.contains(paint), "눈 색 문장 원문")
 	for changed: String in [
 		source.replace(paint, paint.replace(", cover);", ", 0.0);")),
 		source.replace(paint, paint + "\n" + paint),
@@ -1375,10 +1533,7 @@ func test_snow_flow_rejects_conditional_hole_steps() -> void:
 	# 검사기 시험: 같은 식이어도 실행되지 않는 분기·반복·삼항 안이면 계약이 아니다.
 	var source := _code()
 	assert_eq(_single_assignment_errors(source).size(), 0)
-	for line: String in [
-		"grass_holes *= 1.0 - smoothstep(0.0, 0.25, max(pile, bank));",
-		"cover *= 1.0 - grass_holes;",
-	]:
+	for line: String in [BANK_GUARD, HOLES_APPLY, DRIFT_COVER]:
 		for wrapped: String in [
 			"if (false) { " + line + " }",
 			"if (false) " + line,
@@ -1497,15 +1652,19 @@ func test_grass_base_uses_the_thin_window_and_keeps_full_tufts() -> void:
 	assert_eq(lerpf(value, 1.0, 0.0), value, "덤불 밖에만 바탕 몫")
 	for depth: float in [0.0, 0.25, 0.65, 1.0]:
 		var thin := smoothstep(0.25, 0.4, depth) * (1.0 - smoothstep(0.5, 0.65, depth))
-		assert_eq(thin * lerpf(value, 1.0, 0.0), 0.0, "얇은 눈 창 밖에서 바탕도 0")
-		assert_eq(thin * lerpf(value, 1.0, 1.0), 0.0, "얇은 눈 창 밖에서 덤불도 0")
+		# 덩어리 한가운데(drift_thin 0)에서는 결정 578 전과 같다.
+		var opened := maxf(thin, 0.0)
+		assert_eq(opened * lerpf(value, 1.0, 0.0), 0.0, "얇은 눈 창 밖 덩어리 한가운데에서 바탕도 0")
+		assert_eq(opened * lerpf(value, 1.0, 1.0), 0.0, "얇은 눈 창 밖 덩어리 한가운데에서 덤불도 0")
+		# 가장자리 끝(drift_thin 1)에서는 지도 눈 양과 관계없이 얇은 눈과 같은 구멍.
+		assert_eq(maxf(thin, 1.0) * lerpf(value, 1.0, 0.0), value, "가장자리 끝에서는 바탕 몫")
 
 
 func test_grass_base_contract_rejects_distance_coupling() -> void:
 	# 0af097d3 셰이더에서는 정상 식 선행 조건부터 실패한다.
 	var source := _code()
 	assert_eq(_grass_base_contract_errors(source).size(), 0)
-	var line := "float grass_holes = grass_share * thin_snow * mix(THIN_SNOW_GRASS_BASE, 1.0, grass_cut);"
+	var line := GRASS_HOLES
 	for distance: String in ["grass_far", "grass_px"]:
 		var replacement := line.replace("mix(THIN_SNOW_GRASS_BASE,", "mix(THIN_SNOW_GRASS_BASE * " + distance + ",")
 		var prefix := "float grass_far = smoothstep(0.05, 0.1, grass_px);\n" if distance == "grass_far" else ""
@@ -1518,8 +1677,189 @@ func test_grass_base_contract_rejects_a_base_outside_thin_snow() -> void:
 	# 0af097d3 셰이더에서는 정상 식 선행 조건부터 실패한다.
 	var source := _code()
 	assert_eq(_grass_base_contract_errors(source).size(), 0)
-	var line := "float grass_holes = grass_share * thin_snow * mix(THIN_SNOW_GRASS_BASE, 1.0, grass_cut);"
-	var changed := source.replace(line, "float grass_holes = grass_share * (THIN_SNOW_GRASS_BASE + thin_snow * (1.0 - THIN_SNOW_GRASS_BASE) * grass_cut);")
+	var line := GRASS_HOLES
+	var changed := source.replace(line, "float grass_holes = grass_share * (THIN_SNOW_GRASS_BASE + max(thin_snow, drift_thin) * (1.0 - THIN_SNOW_GRASS_BASE) * grass_cut);")
 	assert_ne(changed, source)
 	assert_gt(_grass_base_contract_errors(changed).size(), 0)
 
+
+func _assert_rejects(source: String, changed: String, message: String) -> void:
+	# 변조 시험의 세 단계: 정상 원문 오류 0, 실제로 바뀐 변조, 그 위반을 말하는 오류 문구.
+	var clean := _single_assignment_errors(source)
+	assert_eq(clean.size(), 0, "정상 원문 먼저: " + "\n".join(clean))
+	assert_ne(changed, source, "실제로 바뀐 변조: " + message)
+	var errors := _single_assignment_errors(changed)
+	assert_true(errors.has(message), message + "\n받은 오류:\n" + "\n".join(errors))
+
+
+func test_drift_thin_width_is_one_constant() -> void:
+	# d34ba008 전 셰이더에서는 실패 예상: 결정 578의 가장자리 띠 폭 상수가 없다.
+	var code := _compact(_code())
+	var found := _match(code, "constfloatDRIFT_THIN_W=([0-9.]+);")
+	assert_not_null(found, "DRIFT_THIN_W 상수")
+	if found == null:
+		return
+	assert_almost_eq(float(found.get_string(1)), 0.3, 0.000001, "사용자 11-07 17:09 넓은 얇은 눈 그림(약 3 m 띠)")
+	assert_eq(code.count("constfloatDRIFT_THIN_W="), 1)
+	assert_eq(code.count("DRIFT_THIN_W"), 2, "선언과 깊이 식에서만 사용")
+	var before := code.substr(0, found.get_start())
+	assert_eq(before.count("{") - before.count("}"), 0, "맨 바깥 상수")
+
+
+func test_drift_depth_is_the_ground_margin_over_the_threshold() -> void:
+	# 계약: 땅은 문턱 위 여유가 깊이, 소품과 눈 없는 곳은 1(결정 578 전 그림).
+	var errors := _single_assignment_errors(_code())
+	assert_eq(errors.size(), 0, "\n".join(errors))
+	var fragment := _block(_code(), "void fragment() {")
+	assert_gte(fragment.find("float drift_depth = 1.0;"), 0)
+	assert_lt(fragment.find("float drift_depth = 1.0;"), fragment.find("if (fx_snow > 0.01) {"), "눈 없을 때 중립값")
+	assert_eq(_compact(_snow_code()).count(_compact(DRIFT_DEPTH)), 1, "눈 분기 안에서 한 번")
+	assert_eq(smoothstep(0.0, 0.3, 0.0), 0.0, "문턱 위 여유 0: 가장 얇음")
+	assert_eq(smoothstep(0.0, 0.3, 0.3), 1.0, "여유 0.3 이상: 깊은 한가운데")
+
+
+func test_drift_depth_contract_rejects_mutations() -> void:
+	var source := _code()
+	var outside := "cover *= smoothstep(0.6, 0.9, up) * sky * (1.0 - smoothstep(0.08, 0.3, chroma));"
+	var written := "쓰기 목록·순서 오류: drift_depth"
+	_assert_rejects(source, source.replace(DRIFT_DEPTH, DRIFT_DEPTH.replace(": 1.0;", ": 0.0;")), written)
+	_assert_rejects(source, source.replace(DRIFT_DEPTH, DRIFT_DEPTH.replace("DRIFT_THIN_W", "0.12")), written)
+	_assert_rejects(source, source.replace(DRIFT_THIN, "drift_depth = 1.0;\n" + DRIFT_THIN), written)
+	var moved := source.replace(DRIFT_DEPTH, "").replace(outside, outside + "\n" + DRIFT_DEPTH)
+	_assert_rejects(source, moved, UNSUPPORTED_PREFIX + "눈 계약 실행 위치·순서: " + _compact(DRIFT_DEPTH))
+
+
+func test_drift_edge_opens_grass_holes_as_thin_snow() -> void:
+	# 계약: 가장자리 띠는 지도 눈 양이 깊어도 얇은 눈, 더미·둑 위와 덩어리 한가운데는 다 덮임.
+	var errors := _single_assignment_errors(_code())
+	assert_eq(errors.size(), 0, "\n".join(errors))
+	var code := _compact(_block(_code(), "void fragment() {"))
+	assert_eq(code.count(_compact(GRASS_HOLES)), 1)
+	assert_eq(code.count(_compact(DRIFT_THIN)), 1)
+	var deep := smoothstep(0.25, 0.4, 0.8) * (1.0 - smoothstep(0.5, 0.65, 0.8))
+	assert_eq(deep, 0.0, "지도 눈 양 0.8은 얇은 눈 창 밖")
+	for banked: float in [0.0, 1.0]:
+		for drift_thin: float in [0.0, 0.5, 1.0]:
+			var holes := maxf(deep, drift_thin) * lerpf(0.19, 1.0, 1.0) * (1.0 - banked)
+			if banked == 1.0 or drift_thin == 0.0:
+				assert_eq(holes, 0.0, "더미 위·덩어리 한가운데는 다 덮임")
+			else:
+				assert_gt(holes, 0.0, "가장자리 띠에서는 풀이 비침")
+
+
+func test_drift_hole_contract_rejects_mutations() -> void:
+	var source := _code()
+	var holes := "쓰기 목록·순서 오류: grass_holes"
+	_assert_rejects(source, source.replace(GRASS_HOLES, GRASS_HOLES.replace("max(thin_snow, drift_thin)", "thin_snow")), holes)
+	_assert_rejects(source, source.replace(GRASS_HOLES, GRASS_HOLES.replace("max(thin_snow, drift_thin)", "(thin_snow + drift_thin)")), holes)
+	_assert_rejects(source, source.replace(BANK_GUARD, "grass_holes *= 1.0;"), holes)
+	_assert_rejects(source, source.replace(DRIFT_THIN, "float drift_thin = 0.0;"), "쓰기 목록·순서 오류: drift_thin")
+	_assert_rejects(source, source.replace(BANKED, BANKED.replace("0.25", "0.5")), "쓰기 목록·순서 오류: banked")
+
+
+func test_off_grass_drift_edge_thins_cover_by_the_fine_grain() -> void:
+	# 계약: 풀 밖 얇은 가장자리는 잔 결로 덮임을 최대 30 % 줄인다. 풀은 구멍이, 더미는 보호가 맡는다.
+	var errors := _single_assignment_errors(_code())
+	assert_eq(errors.size(), 0, "\n".join(errors))
+	var fragment := _block(_code(), "void fragment() {")
+	assert_gt(fragment.find(DRIFT_COVER), fragment.find(HOLES_APPLY), "풀 구멍 뒤")
+	assert_lt(fragment.find(DRIFT_COVER), fragment.find(UNDER_SNOW), "눈 아래 바닥색을 잡기 전")
+	for grass: float in [0.0, 1.0]:
+		for banked: float in [0.0, 1.0]:
+			for fine: float in [0.0, 0.25, 0.5, 1.0]:
+				var keep := 1.0 - 0.3 * (1.0 - grass) * (1.0 - banked) * smoothstep(0.25, 0.75, fine)
+				assert_gte(keep, 0.7, "가장 얇은 가장자리도 덮임 70 % 이상")
+				if grass == 1.0 or banked == 1.0 or fine <= 0.25:
+					assert_eq(keep, 1.0, "풀·더미·잔 결 낮은 곳은 그대로")
+
+
+func test_off_grass_drift_cover_rejects_mutations() -> void:
+	var source := _code()
+	for changed: String in [
+		source.replace(DRIFT_COVER, DRIFT_COVER.replace(" * (1.0 - grass_share)", "")),
+		source.replace(DRIFT_COVER, DRIFT_COVER.replace(" * (1.0 - banked)", "")),
+		source.replace(DRIFT_COVER, DRIFT_COVER.replace("0.3 * drift_thin", "0.5 * drift_thin")),
+		source.replace(DRIFT_COVER, DRIFT_COVER.replace(" * smoothstep(0.25, 0.75, snow_fine)", "")),
+		source.replace(DRIFT_COVER, ""),
+		source.replace(DRIFT_COVER, "").replace(HOLES_APPLY, DRIFT_COVER + "\n" + HOLES_APPLY),
+	]:
+		_assert_rejects(source, changed, "쓰기 목록·순서 오류: cover")
+
+
+func test_drift_edge_snow_is_a_touch_greyer() -> void:
+	# 계약: 가장자리 눈빛만 0.9배, 깊은 한가운데는 그대로.
+	var errors := _single_assignment_errors(_code())
+	assert_eq(errors.size(), 0, "\n".join(errors))
+	var code := _compact(_block(_code(), "void fragment() {"))
+	assert_eq(code.count(_compact(SNOW_PAINT)), 1)
+	assert_eq(code.count("mix(1.0,0.9,drift_thin)"), 1, "눈빛 0.9배는 눈 색에서 한 번")
+	assert_eq(lerpf(1.0, 0.9, 0.0), 1.0, "깊은 한가운데 눈빛 그대로")
+
+
+func test_drift_edge_grey_rejects_mutations() -> void:
+	var source := _code()
+	var message := UNSUPPORTED_PREFIX + "눈 계약 문장 누락·중복: " + _compact(SNOW_PAINT)
+	var grey := " * mix(1.0, 0.9, drift_thin)"
+	for changed: String in [
+		source.replace(SNOW_PAINT, SNOW_PAINT.replace(grey, grey.replace("0.9", "0.8"))),
+		source.replace(SNOW_PAINT, SNOW_PAINT.replace(grey, "")),
+		source.replace(SNOW_PAINT, SNOW_PAINT.replace(grey, "").replace(", cover);", ", cover" + grey + ");")),
+	]:
+		_assert_rejects(source, changed, message)
+
+
+func test_snow_flow_rejects_reads_before_the_last_upstream_write() -> void:
+	# 6.1 Sol 44eee868 Medium 2. 6d2556d3 검사기에서는 실패 예상: 문장·경로·순서만 봐서 오류 0.
+	var source := _code()
+	var depth := "local_snow = clamp(fx_snow * (1.0 + snow_shift + 1.4 * snow_melt * melt), 0.0, 1.0);"
+	var blend := "float snow_blend = smoothstep(0.05, 0.95, local_snow);"
+	var gate := "if (fx_snow > 0.01) {"
+	var early := UNSUPPORTED_PREFIX + "보호 값 마지막 쓰기 전 소비: "
+	_assert_rejects(source, source.replace(depth, "").replace(blend, blend + "\n" + depth), early + "local_snow")
+	_assert_rejects(source, source.replace(gate, "float early_snow = local_snow;\n" + gate), early + "local_snow")
+	_assert_rejects(source, source.replace(gate, "float early_edge = drift_depth;\n" + gate), early + "drift_depth")
+	_assert_rejects(source, source.replace(HOLES_APPLY, "float early_cover = cover;\n" + HOLES_APPLY), early + "cover")
+
+
+func test_snow_flow_rejects_a_revert_after_the_snow_paint() -> void:
+	# 6.1 Sol 44eee868 Medium 3. 6d2556d3 검사기에서는 실패 예상: 눈 색 뒤 base 쓰기를 보지 않는다.
+	var source := _code()
+	var after := UNSUPPORTED_PREFIX + "눈 색 뒤 허용되지 않은 base 쓰기: "
+	var hoar := "base = mix(base, FX_RIME, 0.6 * hoar);"
+	_assert_rejects(source, source.replace(SNOW_PAINT, SNOW_PAINT + "\nbase = under_snow;"), after + "base=under_snow;")
+	_assert_rejects(source, source.replace(SNOW_PAINT, SNOW_PAINT + "\nbase = mix(base, under_snow, 1.0);"), after + "base=mix(base,under_snow,1.0);")
+	_assert_rejects(source, source.replace(SNOW_PAINT, SNOW_PAINT + "\nvec3 kept = under_snow;\nbase = kept;"), after + "base=kept;")
+	_assert_rejects(source, source.replace(hoar, hoar + "\nbase = under_snow;"), after + "base=under_snow;")
+	_assert_rejects(source, source.replace(SNOW_PAINT, SNOW_PAINT + "\nvec3 kept = modf(vec3(0.5), base);"), UNSUPPORTED_PREFIX + "눈 색 뒤 base out 호출: modf")
+	var with_helper := source.replace("void fragment() {", "void restore_ground(out vec3 value) { value = vec3(0.0); }\nvoid fragment() {")
+	_assert_rejects(source, with_helper.replace(SNOW_PAINT, SNOW_PAINT + "\nrestore_ground(base);"), UNSUPPORTED_PREFIX + "눈 색 뒤 base out 호출: restore_ground")
+
+
+func test_snow_paint_count_ignores_unused_mix_and_counts_base_writes() -> void:
+	# 6.1 Sol 44eee868 Low 1. 6d2556d3 검사기에서는 실패 예상: 안 쓰이는 mix(base, FX_SNOW, …)도 소비로 센다.
+	var source := _code()
+	assert_eq(_single_assignment_errors(source).size(), 0)
+	for unused: String in ["vec3 snow_preview = mix(base, FX_SNOW, cover);", "float preview_l = dot(mix(base, FX_SNOW, 0.5), vec3(0.3, 0.59, 0.11));"]:
+		var changed := source.replace(SNOW_PAINT, unused + "\n" + SNOW_PAINT)
+		assert_ne(changed, source)
+		var errors := _single_assignment_errors(changed)
+		assert_eq(errors.size(), 0, unused + "\n" + "\n".join(errors))
+	var count := UNSUPPORTED_PREFIX + "풀 몫 출력·눈 색 소비 횟수"
+	_assert_rejects(source, source.replace(SNOW_PAINT, SNOW_PAINT.replace("base = mix(", "vec3 snow_lost = mix(")), count)
+	_assert_rejects(source, source.replace(SNOW_PAINT, SNOW_PAINT + "\nbase += mix(base, FX_SNOW, 0.5) * 0.1;"), count)
+
+
+func test_snow_flow_rejects_calls_with_the_thin_snow_values() -> void:
+	# 결정 578의 새 보호 값도 사용자 out·읽기 함수, out 내장 함수 경계가 같다.
+	var source := _code()
+	assert_eq(_single_assignment_errors(source).size(), 0)
+	var with_helpers := source.replace("void fragment() {", "void reset_snow(out float value) { value = 0.0; }\nfloat read_snow(float value) { return value; }\nvoid fragment() {")
+	for name: String in ["drift_depth", "drift_thin", "banked"]:
+		for row: Array in [
+			["reset_snow(" + name + ");", "눈 계약 값을 사용자 함수에 전달: reset_snow"],
+			["float read_back = read_snow(" + name + ");", "눈 계약 값을 사용자 함수에 전달: read_snow"],
+			["float ignored_part = modf(0.0, " + name + ");", "눈 계약 값을 out 내장 함수에 전달: modf"],
+		]:
+			var changed := with_helpers.replace(SNOW_PAINT, String(row[0]) + "\n" + SNOW_PAINT)
+			assert_ne(changed, with_helpers)
+			assert_true(_single_assignment_errors(changed).has(UNSUPPORTED_PREFIX + String(row[1])), name + " " + String(row[0]))
