@@ -5,12 +5,25 @@ extends RefCounted
 const Grid = preload("res://game/world/field_grid.gd")
 const Furnish = preload("res://game/world/room_furnish.gd")
 const PropFit = preload("res://game/world/prop_fit.gd")
+const BuildingRules = preload("res://game/sim/building_rules.gd")
 const S = Grid.Solid
 const DIRS = Furnish.DIRS
 const BED_LIMIT := 30
 const KITCHEN_LIMIT := 36
 const MIN_REMAINDER := 12
 const DOOR_HP := 8
+## 땅층이 아닌 층(위층·지하)의 닫힌 문이 지도 짓기 끝에 갖는 상태(2026-11-08 임시 고침, 코디 결정:
+## 가르기 문과 지도 원본 문 둘 다). 정하는 곳은 이 상수 하나와 open_upper_doors 한 번뿐이다
+## (field_maps._build_plain 끝에서 모든 지도가 거친다). 문을 여는 코드(field_game _door_step·막대,
+## field_actions·field_hud의 문 동작)는 땅층 grid.doors만 보므로, 위층·지하에 닫힌 문이 있으면 몸이
+## 그 문 앞에서 막혀(blocks_body) 뒤의 방·상자에 못 간다. 그래서 위층·지하의 닫힌 문은 열린 문으로
+## 둔다: 칸은 그대로 S.DOOR라 방 경계(room_furnish.rooms_of)·가구·상자·이름표 판단은 땅층과 같고,
+## 몸·좀비·시야가 지난다. 빈칸 문틀(S.NONE)은 쓰지 않는다: rooms_of가 두 방을 한 방으로 합친다.
+## "locked"와 판자 댄 문(BuildingRules.planks_total > 0)은 그대로, 땅층 문은 하나도 바꾸지 않는다.
+## 되살리는 조건: 층을 아는 문 열기(위층 문 동작·길 걷기 = combat 몫)가 들어오면 이 한 줄을 "closed"로
+## (그러면 open_upper_doors가 문을 하나도 안 바꿔 문·길 칸은 2026-11-08 전 main과 같고, 자료에는
+## 빈 upper_doors_opened 열쇠 하나만 더 있다).
+const UPPER_DOOR_STATE := "open"
 ## 욕실 크기 차례(결정 469 F4): 문 앞 곧은 두 칸을 비우고도 변기·세면대·약장·휴지통 넷이 서도록 2×4·3×3을 먼저.
 const BATH_SIZES := [Vector2i(2, 4), Vector2i(4, 2), Vector2i(3, 3), Vector2i(3, 4), Vector2i(4, 3), Vector2i(2, 3), Vector2i(3, 2)]
 const STORE_SIZES := [Vector2i(1, 2), Vector2i(2, 1)]
@@ -324,8 +337,7 @@ static func _apply(data: Dictionary, lv: int, room: Dictionary, cls: String, kin
 	for c: Vector2i in candidate["walls"]:
 		g.set_solid(c, S.WALL)
 	var door: Vector2i = candidate["door"]
-	g.set_solid(door, S.DOOR)
-	g.doors[door] = {"state": "closed", "hp": DOOR_HP, "building": b, "cell": door}
+	_set_partition_door(g, door, b)
 	for id: String in moves:
 		data["containers"][id]["cell"] = moves[id]
 	# 기존 방 이름표가 새 벽·수납 칸에 걸리면 원래 방 쪽으로 옮긴다.
@@ -603,8 +615,7 @@ static func _bisect(data: Dictionary, lv: int, room: Dictionary, adds: Array[Str
 	for c: Vector2i in candidate["walls"]:
 		g.set_solid(c, S.WALL)
 	var door: Vector2i = candidate["door"]
-	g.set_solid(door, S.DOOR)
-	g.doors[door] = {"state": "closed", "hp": DOOR_HP, "building": b, "cell": door}
+	_set_partition_door(g, door, b)
 	for id: String in moves:
 		data["containers"][id]["cell"] = moves[id]
 	var keep_cells: Dictionary = candidate["keep"]
@@ -636,6 +647,52 @@ static func _bisect(data: Dictionary, lv: int, room: Dictionary, adds: Array[Str
 	room["area"] = keep_cells.size()
 	return {"building": b, "level": lv, "kind": "cut", "source_class": keep, "class": add, "door": door,
 		"walls": candidate["walls"].keys(), "cells": add_cells.keys(), "boxes_moved": moves.size()}
+
+
+## 한 문이 짓기 끝에 열리는가(순수, 입력을 바꾸지 않는다): 땅층이 아니고, "closed"이고, 판자가 없고,
+## 정할 상태(upper)가 "closed"가 아닐 때만. "locked"·"open"·"broken"은 "closed"가 아니라 그대로다.
+static func upper_door_opens(lv: int, door: Dictionary, upper: String = UPPER_DOOR_STATE) -> bool:
+	return lv != 0 and upper != "closed" and String(door.get("state", "")) == "closed" \
+			and BuildingRules.planks_total(door) == 0
+
+
+## 바꿀 문 목록(순수, 입력을 바꾸지 않는다): [{"level", "cell"}], 층 번호·칸 차례로 늘 같은 순서.
+static func upper_door_changes(levels: Dictionary, upper: String = UPPER_DOOR_STATE) -> Array:
+	var out: Array = []
+	var lvs: Array = levels.keys()
+	lvs.sort()
+	for lv: int in lvs:
+		if lv == 0:
+			continue
+		var g: Grid = levels[lv]
+		var cells: Array = g.doors.keys()
+		cells.sort()
+		for c: Vector2i in cells:
+			if upper_door_opens(lv, g.doors[c], upper):
+				out.append({"level": lv, "cell": c})
+	return out
+
+
+## 지도의 위층·지하 닫힌 문을 upper로 둔다(field_maps._build_plain 끝에서 한 번). 바꾼 문 목록을 돌려준다
+## (다시 불러도 같은 지도, 두 번째는 빈 목록). 길 칸을 이미 채운 층은 그 문 칸만 다시 채운다(시야·좀비 길);
+## 아직 안 채운 층(테두리 마을이 다시 짓는 층)은 나중 refresh_paths가 새 상태를 읽는다.
+static func open_upper_doors(data: Dictionary, upper: String = UPPER_DOOR_STATE) -> Array:
+	var levels: Dictionary = data.get("levels", {0: data["grid"]})
+	var changes := upper_door_changes(levels, upper)
+	for row: Dictionary in changes:
+		var g: Grid = levels[row["level"]]
+		var c: Vector2i = row["cell"]
+		g.doors[c]["state"] = upper
+		if g.paths_ready():
+			g.refresh_cell(c)
+	return changes
+
+
+## 칸막이 문 한 칸을 단다(욕실·벽장·찬방 떼기와 큰 방 가르기가 같이 쓴다). 처음엔 어느 층이든 닫힌 문이고,
+## 위층·지하 문의 상태는 짓기 끝의 open_upper_doors 한 곳이 UPPER_DOOR_STATE로 정한다.
+static func _set_partition_door(g: Grid, door: Vector2i, b: int) -> void:
+	g.set_solid(door, S.DOOR)
+	g.doors[door] = {"state": "closed", "hp": DOOR_HP, "building": b, "cell": door}
 
 
 static func _first(cells: Dictionary) -> Vector2i:
