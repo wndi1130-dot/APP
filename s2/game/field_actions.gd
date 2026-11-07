@@ -1115,6 +1115,7 @@ func _searched(p, id: String) -> void:
 	if c.is_empty() or c["searched"]:
 		return
 	c["searched"] = true
+	game.wide_record.event({"kind": "search", "id": id})
 	c["busy"] = false
 	game.view.update_container(id)
 	game.mission_play.searched(id)
@@ -2543,11 +2544,13 @@ func load_train(p, only: String = "") -> bool:
 	if not at_unloading(p):
 		return false
 	var put: Array = []
+	var wide_items := 0
 	for id in loadable(p):
 		if only != "" and id != only:
 			continue
 		var n: int = int(p.items[id])
 		game.unloaded[id] = int(game.unloaded.get(id, 0)) + n
+		wide_items += n
 		put.append("%s %d" % [game.item_name(id), n])
 		p.items.erase(id)
 	# Only an explicit whole-load press by the player touches the sled (sled.md 2.1).
@@ -2561,11 +2564,13 @@ func load_train(p, only: String = "") -> bool:
 				var count: int = int(cargo[item])
 				if count > 0:
 					game.unloaded[item] = int(game.unloaded.get(item, 0)) + count
+					wide_items += count
 					put.append("%s %d" % [game.item_name(item), count])
 				cargo.erase(item)
 	if put.is_empty():
 		return false
 	game.telemetry.trip()
+	game.wide_record.event({"kind": "unload", "items": wide_items})
 	game.say(p, "%s 실었다: %s" % [p.display_name, ", ".join(put)])
 	return true
 

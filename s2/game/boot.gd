@@ -56,7 +56,7 @@ const CHOICES: Array = [
 	# Which map the stop is played on, for looking at one on the phone: a kind
 	# and its number. Left as it is, the stop is the one it always was. A
 	# number the kind has no map for is the usual stop too.
-	["place_kind", "시험: 지도 종류", [["", "지금 그대로"], ["mine", "탄광"], ["lodge", "산장"], ["sawmill", "목재소"], ["lake", "호수"], ["freight", "화물역"], ["houses", "주택가"], ["hospital", "병원"], ["factory", "공장"], ["church", "교회"], ["office", "관청"], ["summit", "고개"], ["bare_line", "빈 땅"]]],
+	["place_kind", "시험: 지도 종류", [["", "지금 그대로"], ["mine", "탄광"], ["lodge", "산장"], ["sawmill", "목재소"], ["lake", "호수"], ["freight", "화물역"], ["houses", "주택가"], ["hospital", "병원"], ["factory", "공장"], ["church", "교회"], ["office", "관청"], ["summit", "고개"], ["bare_line", "빈 땅"], ["_town_wide_proto", "넓은 마을(시험판)"]]],
 	["place_no", "시험: 지도 장", [[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"], [6, "6"], [7, "7"], [8, "8"], [9, "9"]]],
 	["mission", "이번 정차의 일", [["", "지금 원정"], ["survey", "관리소 조사 (작업조 없음)"], ["depot", "적재장 복구 (석탄 12)"]]],
 ]
@@ -200,13 +200,25 @@ func _show_menu() -> void:
 		l.custom_minimum_size = Vector2(200, 0)
 		h.add_child(l)
 		for opt in row[2]:
+			if row[0] == "place_kind" and opt[0] == "_town_wide_proto" and OS.has_feature("mobile"):
+				continue
 			var b := Button.new()
 			b.text = opt[1] + (" ●" if settings[row[0]] == opt[0] else "")
 			# A long row (the map kinds) keeps to the screen with narrower buttons.
 			b.custom_minimum_size = Vector2(150 if row[2].size() <= 8 else 92, 50)
 			b.focus_mode = Control.FOCUS_NONE
 			b.pressed.connect(_pick.bind(row[0], opt[0]))
-			h.add_child(b)
+			if row[0] == "place_kind" and opt[0] == "_town_wide_proto":
+				# 긴 시험판 이름이 기존 지도 줄 밖으로 밀리지 않게 한 줄을 쓴다.
+				var wide_row := HBoxContainer.new()
+				var wide_label := Label.new()
+				wide_label.text = "시험: 넓은 지도"
+				wide_label.custom_minimum_size = Vector2(200, 0)
+				wide_row.add_child(wide_label)
+				wide_row.add_child(b)
+				rows.add_child(wide_row)
+			else:
+				h.add_child(b)
 		rows.add_child(h)
 	if menu_scroll > 0:
 		scroll.set_deferred("scroll_vertical", menu_scroll)
@@ -304,6 +316,12 @@ func _start(resume: Dictionary = {}) -> void:
 	# The one save slot: written when the app is pushed away and when the stop ends.
 	opts["field_save"] = true
 	opts["field_save_path"] = field_save_path
+	if resume.is_empty() and settings.get("place_kind") == "_town_wide_proto" and not OS.has_feature("mobile"):
+		field.map_script = preload("res://game/world/maps/_town_wide_proto.gd")
+		# 시험판은 기존 정차 저장을 덮지 않는 별도 한 판이다.
+		opts["field_save"] = false
+		opts.erase("stop_view_rows")
+		opts.erase("stop_view_cols")
 	field.opts = opts
 	field.restart_requested.connect(_on_restart)
 	add_child(field)
@@ -318,6 +336,8 @@ func _start(resume: Dictionary = {}) -> void:
 ## The map picked on the start screen ("mine_03"), or "" for the usual stop.
 func place_picked() -> String:
 	var kind := String(settings.get("place_kind", ""))
+	if kind == "_town_wide_proto":
+		return ""
 	return "" if kind == "" else "%s_%02d" % [kind, int(settings.get("place_no", 1))]
 
 

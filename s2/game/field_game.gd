@@ -244,6 +244,7 @@ var clock := FieldClock.new()
 var ledger := NoiseLedger.new()
 var director: HordeDirector
 var receipt: Receipt
+var wide_record = preload("res://game/sim/wide_proto_record.gd").new()
 var telemetry: Telemetry
 var lines := AllyLines.new()
 var combat: Combat
@@ -514,6 +515,7 @@ func _ready() -> void:
 	# 넘겨받은 옛 자료도 모든 확장 뒤의 격자에서 출구를 확정한다.
 	MapRing.finish_flee_exit(stop_map)
 	_take_map(stop_map)
+	wide_record.start(data)
 	set_stop_form(StopForm.resolve(opts, String(data["place_kind"])))
 	# What the stop's place on the route forbids, whatever map came to it (route_stops.gd:
 	# no fire at the first leg's fifth stop), before anything is put on the map.
@@ -2120,6 +2122,7 @@ func _turn_people(delta: float) -> void:
 
 
 func _step(delta: float) -> void:
+	wide_record.observe(self)
 	_begin_motion_tick()
 	clock.advance(delta)
 	_motion_clock = clock.elapsed
@@ -2153,6 +2156,7 @@ func _step(delta: float) -> void:
 	residents.tick(delta)
 	holdout.watch(delta)
 	holdout.den_watch()
+	wide_record.observe(self)
 	_check_end()
 	var keep: Array = []
 	for s in sounds:
@@ -3916,6 +3920,12 @@ func finish(reason: String) -> void:
 	var on_track := track_dead()
 	telemetry.track(on_track["west"], on_track["east"])
 	telemetry.end(reason, now)
+	wide_record.observe(self)
+	if not wide_record.state.is_empty():
+		receipt.place_note("wideProto", wide_record.summary(wide_record.state))
+		var record_error: Error = wide_record.close()
+		if record_error != OK:
+			push_warning("넓은 마을 놀이 기록 저장 실패: %s" % error_string(record_error))
 	var result := {"reason": reason, "receipt": receipt.to_dict(), "receipt_json": receipt.to_json(), "telemetry": telemetry.to_json_line(), "boarded": boarded.size(), "stay": clock.stay_game_minutes(), "real_seconds": now, "unloaded": unloaded.duplicate(), "noise": ledger.total, "hordes": hordes.size(), "holdout_lines": holdout.end_lines(), "places": data["containers"].size(), "dead_about": zombies.alive_count()}
 	_save(result)
 	if bool(opts.get("field_save", false)):
