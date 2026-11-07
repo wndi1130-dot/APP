@@ -1006,7 +1006,14 @@ func test_boot_keeps_slice_button_and_resumes_campaign_mode() -> void:
 	if slice_button != null and campaign_button != null:
 		assert_eq(slice_button.text, "슬라이스 흐름(시험)")
 		assert_eq(campaign_button.text, "캠페인(두 정차 시험)")
-		assert_true(campaign_button.pressed.is_connected(Callable(boot, "_start_campaign")))
+		# 저장 3단계 2조각: the menu's new-start buttons go through _on_new_start (it retires a blocked train slot first,
+		# then calls _start_campaign), so the campaign button is wired to that callback bound to "campaign".
+		var wired: bool = false
+		for connection: Dictionary in campaign_button.pressed.get_connections():
+			var callable: Callable = connection["callable"]
+			if callable.get_object() == boot and callable.get_method() == "_on_new_start" and callable.get_bound_arguments() == ["campaign"]:
+				wired = true
+		assert_true(wired, "the campaign button starts a campaign through the new-start callback")
 	_drop(boot)
 	var flow: CampaignProbe = _flow()
 	_to_second(flow)
