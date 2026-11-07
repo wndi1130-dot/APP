@@ -510,8 +510,8 @@ func _ground_geometry(game: FieldGame, row_counts: Array = []) -> Dictionary:
 			result[key.z] = {"body": PackedVector3Array(), "rim": PackedVector3Array(),
 				"body_transform": Transform3D.IDENTITY, "rim_transform": Transform3D.IDENTITY}
 		if row_counts.is_empty():
-			(result[key.z]["body"] as PackedVector3Array).append_array(body)
-			(result[key.z]["rim"] as PackedVector3Array).append_array(border)
+			_append_stream(result[key.z], "body", body)
+			_append_stream(result[key.z], "rim", border)
 	if row_counts.is_empty():
 		return result
 	var offsets: Dictionary = {}
@@ -537,8 +537,8 @@ func _ground_geometry(game: FieldGame, row_counts: Array = []) -> Dictionary:
 			if count.x < 0 or count.y < 0 or offset.x + count.x > body.size() or offset.y + count.y > border.size():
 				_fail("final chunk is shorter than measured rows: " + str(key))
 				return {}
-			(result[level]["body"] as PackedVector3Array).append_array(body.slice(offset.x, offset.x + count.x))
-			(result[level]["rim"] as PackedVector3Array).append_array(border.slice(offset.y, offset.y + count.y))
+			_append_stream(result[level], "body", body.slice(offset.x, offset.x + count.x))
+			_append_stream(result[level], "rim", border.slice(offset.y, offset.y + count.y))
 			offsets[key] = offset + count
 	for key: Vector3i in chunks:
 		var used: Vector2i = offsets.get(key, Vector2i.ZERO)
@@ -546,6 +546,14 @@ func _ground_geometry(game: FieldGame, row_counts: Array = []) -> Dictionary:
 			_fail("unassigned final chunk vertices: " + str(key))
 			return {}
 	return result
+
+
+## Append to one floor's stream in place. A packed array read out of a
+## Dictionary is a copy, so appending to it there would be lost: write it back.
+static func _append_stream(streams: Dictionary, name: String, points: PackedVector3Array) -> void:
+	var stream: PackedVector3Array = streams[name]
+	stream.append_array(points)
+	streams[name] = stream
 
 
 ## Flatten surfaces in their original order, without interpreting model data.
