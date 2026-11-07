@@ -5,8 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { advance, chooseCard, viewCard } from '../../src/game';
 import { createGame, drawPerson, isGone, PROFILES } from '../../src/game/state';
 import type { Game } from '../../src/game/state';
-import { crewNames } from '../../src/game/turn';
-import { COMMS, COMM_NAME, FETCH_WANT, REP_AGE, TRAIT_BAN } from '../../src/game/data';
+import { checkStopPromises, crewNames } from '../../src/game/turn';
+import { specialReasons } from '../../src/game/field_council';
+import { COMMS, COMM_NAME, FETCH_WANT, LOOT_NAME, REP_AGE, TRAIT_BAN } from '../../src/game/data';
 import { readSave } from '../../src/ui/repro';
 import type { Comm } from '../../src/game/data';
 import { nextRandom } from '../../src/core/rng';
@@ -15,7 +16,7 @@ import { enableDomestic } from '../../src/game/domestic/state';
 import {
   applyFieldReturn, BODY_SEARCH_REL, CAPTAIN_ID, checkDeparture, chooseSymbolUse, decodeFieldReceipt, judgePromises, matchDeparture, symbolOptions,
 } from '../../src/game/field_receipt';
-import type { FieldDeparture, FieldReceipt } from '../../src/game/field_receipt';
+import type { FieldDeparture, FieldReceipt, FieldReturnRecord } from '../../src/game/field_receipt';
 
 // S3 영수증 계약 판 4(구현명세 S3 연결 v1 2절·6절). 표본은 S2 GUT(test_field_receipt.gd)도 같은 파일을 읽는다.
 const dir = fileURLToPath(new URL('../../../s2/tests/game/fixtures/field_v4/', import.meta.url));
@@ -466,15 +467,22 @@ describe('필드가 닫은 정차의 현장 조달 약속(경비대 상징물, �
     return g;
   }
 
-  /** 아무도 잃지 않은 필드 귀환 하나로 지금 정차를 닫는다. */
-  function closeWith(g: Game, stock: FieldReceipt['stock']): void {
-    const departure: FieldDeparture = { ...dep(), segment: g.seg, domestic: false, promises: [], roster: [] };
+  /** 아무도 잃지 않은 필드 귀환 하나를 반영하고 그 귀환 기록을 돌려준다. segment가 지금 구간과 다르면 늦게 온 영수증이다. */
+  function applyWith(g: Game, stock: FieldReceipt['stock'], segment = g.seg): FieldReturnRecord {
+    const departure: FieldDeparture = { ...dep(), segment, domestic: false, promises: [], roster: [] };
     const receipt: FieldReceipt = {
       ...read<FieldReceipt>('case3_nosymbol_kept.json'), stock, symbol: null, fieldPromises: [],
       people: { sent: [], injured: [], bitten: [], dead: [], leftBehind: [], missing: [], rescued: [] },
     };
     expect(applyFieldReturn(g, departure, receipt).status).toBe('applied');
+    return g.fieldReturns!.records[g.fieldReturns!.records.length - 1];
+  }
+
+  /** 아무도 잃지 않은 필드 귀환 하나로 지금 정차를 닫는다. */
+  function closeWith(g: Game, stock: FieldReceipt['stock']): FieldReturnRecord {
+    const rec = applyWith(g, stock);
     expect(g.stop!.done).toBe(true);
+    return rec;
   }
 
   it('상징물 하나를 들고 오면 경비대 약속을 지킨다: 지킴 + 관계 +10, 정차 결과에 상징물 1, 열차 상징물은 한 번만 는다', () => {
@@ -519,6 +527,86 @@ describe('필드가 닫은 정차의 현장 조달 약속(경비대 상징물, �
     const old = JSON.parse(JSON.stringify(g)) as Game;
     delete old.stop!.result!.gains.symbol;
     expect(readSave(old).ok).toBe(true);
+  });
+
+  // S3 P1: 정차를 닫으며 판정한 약속이 귀환 기록 lines에 한 줄씩 남는다. 판정 값(신임·관계·통계·약속 칸)은 그대로다.
+  // 영수증 약속 칸(fieldPromises)의 줄 k:'promise'와 섞이지 않게 k:'stopPromise'. S2 test_field_stop_promise_line.gd와 같은 글이다.
+  const stopLines = (rec: FieldReturnRecord) => rec.lines.filter(l => l.k === 'stopPromise');
+  const fetchText = (c: Comm, kept: boolean, got: number) =>
+    `${COMM_NAME[c]}과(와)의 현장 조달 약속을 ${kept ? '지켰다' : '어겼다'}(원한 것 ${FETCH_WANT[c].label}, 가져온 것 ${LOOT_NAME[FETCH_WANT[c].target]} ${got}).`;
+
+  it('지킨 현장 조달 약속은 지킴 줄 하나를 남기고 판정 값은 그대로다', () => {
+    const g = fetchAt('tail');
+    const kept = g.stats.promisesKept, broken = g.stats.promisesBroken, rel = g.comms.tail.rel;
+    const rec = closeWith(g, { food: 12 });
+    expect([g.stats.promisesKept - kept, g.stats.promisesBroken - broken]).toEqual([1, 0]);
+    expect(g.comms.tail.promise).toBeNull();
+    expect(g.comms.tail.rel).toBeGreaterThan(rel);
+    expect(stopLines(rec)).toEqual([{ k: 'stopPromise', comm: 'tail', verdict: 'kept', text: fetchText('tail', true, 12) }]);
+    expect(rec.lines.filter(l => l.k === 'promise')).toEqual([]);
+  });
+
+  it('어긴 현장 조달 약속은 어김 줄 하나를 남긴다(가져온 것 0도 적는다)', () => {
+    const g = fetchAt('guard');
+    const kept = g.stats.promisesKept, broken = g.stats.promisesBroken;
+    const rec = closeWith(g, { coal: 2 });
+    expect([g.stats.promisesKept - kept, g.stats.promisesBroken - broken]).toEqual([0, 1]);
+    expect(stopLines(rec)).toEqual([{ k: 'stopPromise', comm: 'guard', verdict: 'broken', text: fetchText('guard', false, 0) }]);
+  });
+
+  it('기한 전 약속과 파업으로 미룬 약속은 판정하지 않아 줄이 없다', () => {
+    // 파업이면 구간 정산(turn.ts checkDuePromises)이 기한을 다음 구간으로 민다(p.due = g.seg + 1). 그 결과 상태를 그대로 만든다.
+    for (const ahead of [1, 2]) {
+      const g = fetchAt('tail');
+      g.comms.tail.promise!.due = g.seg + ahead;
+      const kept = g.stats.promisesKept, broken = g.stats.promisesBroken;
+      const rec = closeWith(g, { food: 12 });
+      expect(stopLines(rec)).toEqual([]);
+      expect([g.stats.promisesKept, g.stats.promisesBroken]).toEqual([kept, broken]);
+      expect(g.comms.tail.promise?.due).toBe(g.seg + ahead);
+    }
+  });
+
+  it('늦게 온 영수증(이미 닫힌 정차, 지난 구간의 출발)은 정차를 닫지 않아 약속 줄도 판정도 없다', () => {
+    for (const late of ['done', 'segment'] as const) {
+      const g = fetchAt('tail');
+      if (late === 'done') g.stop!.done = true;
+      const kept = g.stats.promisesKept, broken = g.stats.promisesBroken;
+      const rec = applyWith(g, { food: 12 }, late === 'segment' ? g.seg - 1 : g.seg);
+      expect(stopLines(rec)).toEqual([]);
+      expect([g.stats.promisesKept, g.stats.promisesBroken]).toEqual([kept, broken]);
+      expect(g.comms.tail.promise?.kind).toBe('fetch');
+    }
+  });
+
+  it('약속이 여럿이면 칸 순서대로 줄이 여럿이다', () => {
+    const g = fetchAt('tail');
+    g.comms.engine.promise = { kind: 'fetch', cond: { kind: 'target', label: FETCH_WANT.engine.label, now: false }, label: `현장 조달: ${FETCH_WANT.engine.label}`, due: g.seg, madeSession: 0 };
+    const rec = closeWith(g, { food: 10, coal: 5 });
+    expect(stopLines(rec)).toEqual([
+      { k: 'stopPromise', comm: 'tail', verdict: 'kept', text: fetchText('tail', true, 10) },
+      { k: 'stopPromise', comm: 'engine', verdict: 'broken', text: fetchText('engine', false, 5) },
+    ]);
+  });
+
+  it('정차 약속 판정은 판정 목록을 돌려주고, 파견 없이 지난 교대 약속은 미뤄 목록에 없다', () => {
+    const g = fetchAt('tail');
+    g.comms.medtech.promise = { kind: 'open', cond: { kind: 'skip_dispatch', label: '파견 제외', now: false }, label: '파견 제외', due: g.seg, madeSession: 0 };
+    const out = checkStopPromises(g, null, { food: 10 });
+    expect(out).toEqual([{ comm: 'tail', kind: 'fetch', label: `현장 조달: ${FETCH_WANT.tail.label}`, verdict: 'kept', got: 10 }]);
+    expect(g.comms.medtech.promise?.due).toBe(g.seg + 1);
+  });
+
+  it('새 줄이 든 기록과 그 줄이 없는 옛 기록이 둘 다 읽히고, 회기 전망 줄은 그대로다', () => {
+    const g = fetchAt('tail');
+    closeWith(g, { food: 12 });
+    expect(specialReasons(g).some(l => l.k === 'stopPromise')).toBe(false);
+    const fresh = JSON.parse(JSON.stringify(g)) as Game;
+    expect(readSave(fresh).ok).toBe(true);
+    const old = JSON.parse(JSON.stringify(g)) as Game;
+    for (const r of old.fieldReturns!.records) r.lines = r.lines.filter(l => l.k !== 'stopPromise');
+    expect(readSave(old).ok).toBe(true);
+    expect(specialReasons(old)).toEqual(specialReasons(g));
   });
 });
 
