@@ -77,6 +77,45 @@ class Memory extends RefCounted:
 	var _rims: Dictionary = {}
 
 
+## What one row is drawn as, kept per id (and whether it carries "weapon", the
+## one row field kind_of reads): [model, size, colour]. A floor rebuilds on every
+## pick-up, and looking these up again (kind, weapon data, model resolve) cost
+## about a quarter of laying 600 things (11-08). Dropped when GroundModels' cache
+## changes (its generation), so injected test templates are always seen.
+static var _looks: Dictionary = {}
+static var _looks_generation: int = -1
+
+
+static func _look_of(g: Dictionary) -> Array:
+	if _looks_generation != GroundModels.generation:
+		_looks.clear()
+		_looks_generation = GroundModels.generation
+	var id: String = String(g.get("id", ""))
+	var key: Array = [id, g.has("weapon")]
+	var known: Variant = _looks.get(key)
+	if known != null:
+		return known
+	var look: Array = LOOKS[kind_of(g)]
+	var size: Vector3 = look[0]
+	var weapon: Dictionary = W.get_data(id)
+	var icon: String = String(weapon.get("icon", FieldItems.icon(id)))
+	var model: String = GroundModels.resolve(id, icon)
+	if not model.is_empty():
+		size = GroundModels.template(model)["size"]
+	# Vertex alpha 0 reads as under a roof in world_vis.gdshader: no snow,
+	# rain or ground grain over it, so a grey thing does not go white and
+	# vanish (what lies buried shines instead, decision 423 (11)).
+	var color: Color = look[1]
+	color.a = 0.0
+	var found: Array = [model, size, color]
+	# A resolve that reads a template may bump the generation: keep the new one.
+	if _looks_generation != GroundModels.generation:
+		_looks.clear()
+		_looks_generation = GroundModels.generation
+	_looks[key] = found
+	return found
+
+
 ## The kind of shape one ground row is drawn as.
 static func kind_of(g: Dictionary) -> String:
 	var id := String(g.get("id", ""))
@@ -127,20 +166,11 @@ static func lay(items: Array, blocked: Callable, memory: Memory) -> Array:
 		on_cell[key] = drawn
 		var h: int = hash(Vector4i(c.x, c.y, lv, k))
 		var at := Vector3(pos.x, lv * LEVEL_H, pos.z)
-		var look: Array = LOOKS[kind_of(g)]
-		var size: Vector3 = look[0]
-		var id: String = String(g.get("id", ""))
-		var weapon: Dictionary = W.get_data(id)
-		var icon: String = String(weapon.get("icon", FieldItems.icon(id)))
-		var model: String = GroundModels.resolve(id, icon)
-		if not model.is_empty():
-			size = GroundModels.template(model)["size"]
+		var look: Array = _look_of(g)
+		var model: String = look[0]
+		var size: Vector3 = look[1]
+		var color: Color = look[2]
 		var yaw: float = deg_to_rad(float(posmod(h >> 9, 360)))
-		# Vertex alpha 0 reads as under a roof in world_vis.gdshader: no snow,
-		# rain or ground grain over it, so a grey thing does not go white and
-		# vanish (what lies buried shines instead, decision 423 (11)).
-		var color: Color = look[1]
-		color.a = 0.0
 		out.append({"item": item, "lv": lv, "model": model, "yaw": yaw, "size": size, "at": at, "color": color,
 			"turn": deg_to_rad(float(posmod(h, 360)))})
 	out = _lay_apart(out, on_cell, blocked, memory)
@@ -217,7 +247,7 @@ static func _lay_apart(out: Array, on_cell: Dictionary, blocked: Callable, memor
 				# share a remembered spot, however many lie on the ground.
 				var own_key: Array = [cell, draw_orders[slot], piece["model"], size,
 					origin, piece["yaw"], piece["turn"], rank == 0]
-				var surroundings: Array = _surroundings(neighbours, bounds, cell.z, wall_cache)
+				var surroundings: PackedFloat64Array = _surroundings(neighbours, bounds, cell.z, wall_cache)
 				var previous: Dictionary = memory._placements.get(own_key, {})
 				if not previous.is_empty() and previous["surroundings"] == surroundings:
 					placed = previous["placed"]
@@ -250,27 +280,24 @@ static func _lay_apart(out: Array, on_cell: Dictionary, blocked: Callable, memor
 	return drawn
 
 
-## What a thing's spot search sees: its laid neighbours' feet (centre, yaw,
-## half sides) and the walls about it, as values to compare exactly.
-static func _surroundings(neighbours: Array[Footprint], bounds: Rect2i, lv: int, wall_cache: Dictionary) -> Array:
-	var shapes: Array = []
+## What a thing's spot search sees, as one flat list of values to compare
+## exactly: each laid neighbour's foot (centre, yaw, half sides) in the order
+## they were gathered, then 1 or 0 for each cell about it that is a wall. The
+## gathering order is fixed (bounds rows, then each bucket in lay order), so the
+## same neighbours always come in the same order and need no sorting.
+static func _surroundings(neighbours: Array[Footprint], bounds: Rect2i, lv: int, wall_cache: Dictionary) -> PackedFloat64Array:
+	var seen := PackedFloat64Array()
 	for foot: Footprint in neighbours:
-		shapes.append(PackedFloat64Array([foot.centre.x, foot.centre.y, foot.yaw, foot.half.x, foot.half.y]))
-	# _clear_of is an all-test and _wall_room a minimum: neither depends on
-	# neighbour order, so sort them; repeated equal feet stay repeated.
-	shapes.sort_custom(func(a: PackedFloat64Array, b: PackedFloat64Array) -> bool: return _shape_before(a, b))
-	var walls := PackedByteArray()
+		seen.append(foot.centre.x)
+		seen.append(foot.centre.y)
+		seen.append(foot.yaw)
+		seen.append(foot.half.x)
+		seen.append(foot.half.y)
+	seen.append(-1.0)
 	for y: int in range(bounds.position.y, bounds.end.y):
 		for x: int in range(bounds.position.x, bounds.end.x):
-			walls.append(1 if wall_cache.get(Vector3i(x, y, lv)) != null else 0)
-	return [shapes, walls]
-
-
-static func _shape_before(a: PackedFloat64Array, b: PackedFloat64Array) -> bool:
-	for i: int in a.size():
-		if a[i] != b[i]:
-			return a[i] < b[i]
-	return false
+			seen.append(1.0 if wall_cache.get(Vector3i(x, y, lv)) != null else 0.0)
+	return seen
 
 
 ## How many tries along its own angle: SPREAD to SPREAD_MAX and SPREAD_NEAR to

@@ -931,6 +931,19 @@ func test_model_name_footprint_yaw_and_floor_are_from_the_shared_template() -> v
 	assert_almost_eq(rim["at"].y, 3.0 + GroundLook.RIM_LIFT, 0.00001)
 
 
+func test_looks_kept_per_id_follow_a_changed_model_cache() -> void:
+	var row := {"id": "knife", "n": 1, "pos": Vector3(5.5, 0, 5.5)}
+	assert_true(GroundModels.cache_template("knife", _template()))
+	assert_eq(GroundLook.pieces([row])[0]["size"], Vector3(1.2, 0.08, 0.4))
+	assert_eq(GroundLook.pieces([row])[0]["size"], Vector3(1.2, 0.08, 0.4), "kept, the same")
+	GroundModels.cache_template("knife", null)
+	var after: Dictionary = GroundLook.pieces([row])[0]
+	assert_ne(after["size"], Vector3(1.2, 0.08, 0.4), "the knife's model went away: its look follows")
+	var weapon_row := row.duplicate()
+	weapon_row["weapon"] = {}
+	assert_eq(GroundLook.pieces([weapon_row])[0]["model"], after["model"], "a row's weapon field is part of its look's key")
+
+
 func test_missing_models_and_box_only_ids_and_bags_keep_boxes() -> void:
 	GroundModels.cache_template("no_art_550", null)
 	var missing: Dictionary = GroundLook.pieces([{"id": "no_art_550", "n": 1, "pos": Vector3.ZERO}])[0]
