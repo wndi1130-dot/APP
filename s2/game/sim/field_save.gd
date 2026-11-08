@@ -30,6 +30,7 @@ const Sled = preload("res://game/sim/sled.gd")
 const SLED_PERSON_FIELDS: Array[String] = ["sled_id", "sled_stowed_for", "sled_weapon_stowed", "sled_rearm_t", "sled_serial", "sled_job"]
 const StopGround = preload("res://game/world/stop_ground.gd")
 const SidePath = preload("res://game/world/side_path.gd")
+const RoomSplit = preload("res://game/world/room_split.gd")
 const FURNISH_RULE: int = 0
 
 ## Keys that hold a place in the field: [x, y, z] in the file, Vector3 here.
@@ -1079,6 +1080,10 @@ static func _apply_exact(game, save: Dictionary) -> void:
 		grid.floor_glass = (row.get("floor_glass", {}) as Dictionary).duplicate(true)
 		grid.refresh_paths()
 		grid.revision = int(row["revision"])
+	# A save from before the upper-door change (#1510) still holds the closed doors off the ground that a body
+	# cannot pass; a new build opens them at the end of the map build (room_split.gd UPPER_DOOR_STATE), so a
+	# resumed stop gets the same once here. The doors it opens bump that level's revision; a second resume opens none.
+	RoomSplit.open_upper_doors(game.data, RoomSplit.UPPER_DOOR_STATE)
 	game.ground_items = (save.get("ground_items", []) as Array).duplicate(true)
 	game.decisions = (save.get("decisions", []) as Array).duplicate(true)
 	# Allocate every identity first, then reconnect references without calling spawn().
