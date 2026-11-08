@@ -589,6 +589,37 @@ describe('필드가 닫은 정차의 현장 조달 약속(경비대 상징물, �
     ]);
   });
 
+  // 점검(PR #1516 M1): 기대 글을 도우미가 아니라 글자 그대로 적어 S1·S2를 같은 글에 묶는다.
+  // S2 test_field_stop_promise_line.gd test_the_line_words_are_written_out_the_same_as_s1에 같은 네 줄이 있다.
+  it('줄 글은 글자 그대로다: 현장 조달 지킴·어김, 갈래 약속 지킴·어김(S2와 같은 네 줄)', () => {
+    const g = fetchAt('tail');
+    const aimed = g.stop!.target;
+    const other = (['coal', 'food', 'medicine', 'luxury'] as const).find(t => t !== aimed)!;
+    g.comms.guard.promise = { kind: 'fetch', cond: { kind: 'target', label: FETCH_WANT.guard.label, now: false }, label: `현장 조달: ${FETCH_WANT.guard.label}`, due: g.seg, madeSession: 0 };
+    g.comms.front.promise = { kind: 'open', cond: { kind: 'target', label: '그 갈래를 노린다', now: false, target: aimed ?? undefined }, label: '그 갈래를 노린다', due: g.seg, madeSession: 0 };
+    g.comms.engine.promise = { kind: 'open', cond: { kind: 'target', label: '그 갈래를 노린다', now: false, target: other }, label: '그 갈래를 노린다', due: g.seg, madeSession: 0 };
+    const rec = closeWith(g, { food: 12 });
+    expect(stopLines(rec).map(l => [l.comm, l.verdict, l.text])).toEqual([
+      ['tail', 'kept', '꼬리칸과(와)의 현장 조달 약속을 지켰다(원한 것 식량 10, 가져온 것 식량 12).'],
+      ['guard', 'broken', '경비대과(와)의 현장 조달 약속을 어겼다(원한 것 상징물 하나, 가져온 것 상징물 0).'],
+      ['front', 'kept', '앞칸과(와)의 약속을 지켰다: 그 갈래를 노린다.'],
+      ['engine', 'broken', '기관실과(와)의 약속을 어겼다: 그 갈래를 노린다.'],
+    ]);
+  });
+
+  // 점검(PR #1516 L): 지킨 현장 조달이 관계를 정확히 한 번 더하는지. 같은 판·같은 귀환에서 기한 전 약속(판정 없음)과 견준다:
+  // 지킴(keepPromise) +5 + 현장 조달 +10 = +15. 두 번 더해지면 +25가 된다.
+  it('지킨 현장 조달은 관계를 정확히 +15(지킴 5 + 현장 조달 10) 더한다', () => {
+    const kept = fetchAt('tail');
+    const r0 = kept.comms.tail.rel;
+    closeWith(kept, { food: 12 });
+    const later = fetchAt('tail');
+    later.comms.tail.promise!.due = later.seg + 1;
+    const r1 = later.comms.tail.rel;
+    closeWith(later, { food: 12 });
+    expect((kept.comms.tail.rel - r0) - (later.comms.tail.rel - r1)).toBe(15);
+  });
+
   it('정차 약속 판정은 판정 목록을 돌려주고, 파견 없이 지난 교대 약속은 미뤄 목록에 없다', () => {
     const g = fetchAt('tail');
     g.comms.medtech.promise = { kind: 'open', cond: { kind: 'skip_dispatch', label: '파견 제외', now: false }, label: '파견 제외', due: g.seg, madeSession: 0 };

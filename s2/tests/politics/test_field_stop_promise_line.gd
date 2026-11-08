@@ -151,6 +151,44 @@ func test_several_promises_leave_several_lines_in_car_order() -> void:
 	])
 
 
+## Review of PR #1516 (M1): the expected words written out, not built by the same template as the code, so
+## S1 and S2 are tied to one text. s1 field_receipt.test.ts 「줄 글은 글자 그대로다」 has the same four lines.
+func test_the_line_words_are_written_out_the_same_as_s1() -> void:
+	var g := _fetch_at("tail")
+	var aimed: Variant = g["stop"].get("target")
+	var other: String = ""
+	for kind: String in ["coal", "food", "medicine", "luxury"]:
+		if other == "" and kind != aimed:
+			other = kind
+	g["comms"]["guard"]["promise"] = _fetch_promise(g, "guard")
+	g["comms"]["front"]["promise"] = {"kind": "open", "cond": {"kind": "target", "label": "그 갈래를 노린다", "now": false, "target": aimed},
+		"label": "그 갈래를 노린다", "due": g["seg"], "madeSession": 0}
+	g["comms"]["engine"]["promise"] = {"kind": "open", "cond": {"kind": "target", "label": "그 갈래를 노린다", "now": false, "target": other},
+		"label": "그 갈래를 노린다", "due": g["seg"], "madeSession": 0}
+	var rows: Array = []
+	for line: Dictionary in _stop_lines(_apply_with(g, {"food": 12})["record"]):
+		rows.append([line["comm"], line["verdict"], line["text"]])
+	assert_eq(rows, [
+		["tail", "kept", "꼬리칸과(와)의 현장 조달 약속을 지켰다(원한 것 식량 10, 가져온 것 식량 12)."],
+		["guard", "broken", "경비대과(와)의 현장 조달 약속을 어겼다(원한 것 상징물 하나, 가져온 것 상징물 0)."],
+		["front", "kept", "앞칸과(와)의 약속을 지켰다: 그 갈래를 노린다."],
+		["engine", "broken", "기관실과(와)의 약속을 어겼다: 그 갈래를 노린다."],
+	])
+
+
+## Review of PR #1516 (Low): a kept field fetch adds to the relation exactly once. Against the same stop and
+## return with the promise not yet due (no verdict): keep +5 and the fetch +10 = +15; twice would be +25.
+func test_a_kept_field_fetch_adds_exactly_fifteen_to_the_relation() -> void:
+	var kept := _fetch_at("tail")
+	var kept_after: Dictionary = _apply_with(kept, {"food": 12})["g"]
+	var later := _fetch_at("tail")
+	later["comms"]["tail"]["promise"]["due"] = int(later["seg"]) + 1
+	var later_after: Dictionary = _apply_with(later, {"food": 12})["g"]
+	var kept_gain := float(kept_after["comms"]["tail"]["rel"]) - float(kept["comms"]["tail"]["rel"])
+	var later_gain := float(later_after["comms"]["tail"]["rel"]) - float(later["comms"]["tail"]["rel"])
+	assert_almost_eq(kept_gain - later_gain, 15.0, 0.0001)
+
+
 ## The dispatch and the pass call the same check (train_advance.gd resolve_stop); it now returns its verdicts,
 ## and a skip-dispatch promise with no dispatch is put off, not returned (S1 the same case).
 func test_the_stop_check_returns_its_verdicts_and_leaves_a_put_off_promise_out() -> void:
