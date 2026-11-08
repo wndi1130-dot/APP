@@ -4,9 +4,10 @@ extends GutTest
 ## looked only at the stairs of the house it started in, and on the same floor
 ## not at stairs at all: the walk stopped at the wall). The dead and the squad
 ## take the same way after a target. A way whose walk to a stair is shut (a locked
-## house) is not taken: the walk stays as near as the start's floor allows, never
-## through a wall. A goal no run of stairs reaches is given up before any floor is
-## searched. A tap on a box stands on a side of it the walker can get to, the
+## house) is tried once more without that house's stairs (its cellar's hatch outside),
+## else the walk ends where it stopped, never on through a wall. A goal no run of
+## stairs reaches is given up before any floor is searched. The four sides of a box
+## share the walk down and up the stairs: one search of the ground for a tap. A tap on a box stands on a side of it the walker can get to, the
 ## nearest by the walk (go_and_do once took the side nearest in a straight line, a
 ## pocket boxed in by furniture); a door or a window is still used from the
 ## walker's side.
@@ -20,6 +21,7 @@ const B_STAIR := Vector2i(21, 3)   # house B, ground <-> first floor
 const B_UP := Vector2i(26, 8)      # house B, first <-> second floor
 const A_CELLAR := Vector2i(5, 5)   # house A, cellar <-> ground
 const B_CELLAR := Vector2i(23, 5)  # house B, cellar <-> ground
+const B_HATCH := Vector2i(24, 11)  # house B's cellar <-> the yard outside its wall (only with `hatch`)
 
 var game
 
@@ -51,8 +53,9 @@ func before_each() -> void:
 ## outside the rooms, is open air. A room on A's level with no stair (x 12..16) is
 ## reached by nothing. `first` stairs go into the list before the usual three (so a
 ## search taking the first way it finds takes them); `locked` walls B's ground
-## floor in all round; `cellars` digs a cellar under each house with a stair down.
-func _two_houses(first: Array = [], locked: bool = false, cellars: bool = false) -> void:
+## floor in all round; `cellars` digs a cellar under each house with a stair down,
+## and `hatch` a hatch from the yard into B's.
+func _two_houses(first: Array = [], locked: bool = false, cellars: bool = false, hatch: bool = false) -> void:
 	var size := Vector2i(32, 12)
 	var ground := FieldGrid.new(size.x, size.y)
 	var floor1 := FieldGrid.new(size.x, size.y)
@@ -73,6 +76,9 @@ func _two_houses(first: Array = [], locked: bool = false, cellars: bool = false)
 			cellar.set_solid(Vector2i(x, y), FieldGrid.Solid.NONE)
 		for x in range(23, 28):
 			floor2.set_solid(Vector2i(x, y), FieldGrid.Solid.NONE)
+	# B's cellar runs out under its wall to a hatch in the yard (B_HATCH).
+	for y in range(10, 12):
+		cellar.set_solid(Vector2i(B_HATCH.x, y), FieldGrid.Solid.NONE)
 	if locked:
 		for i in range(19, 29):
 			ground.set_solid(Vector2i(i, 1), FieldGrid.Solid.WALL)
@@ -98,6 +104,8 @@ func _two_houses(first: Array = [], locked: bool = false, cellars: bool = false)
 	if cellars:
 		game.stairs.append({"cell": A_CELLAR, "low": -1, "high": 0, "ladder": false})
 		game.stairs.append({"cell": B_CELLAR, "low": -1, "high": 0, "ladder": false})
+	if hatch:
+		game.stairs.append({"cell": B_HATCH, "low": -1, "high": 0, "ladder": false})
 	game._rooms_of.clear()
 
 
@@ -207,21 +215,65 @@ func test_stair_ends_off_every_room_join_nothing() -> void:
 	assert_eq(_stairs_taken(path), [[A_STAIR, 1, 0], [B_STAIR, 0, 1]])
 
 
-func test_a_locked_house_upstairs_is_not_walked_into_its_wall() -> void:
+## The walk keeps out of B's walled ground floor and ends on the ground beside it.
+func _stops_outside_b(path: PackedVector3Array) -> void:
+	for point: Vector3 in path:
+		var c := FieldGrid.cell_of(point)
+		assert_false(game.level_of(point) == 0 and c.x >= 19 and c.x <= 28 and c.y >= 1 and c.y <= 10, "not into B's walls")
+	assert_false(path.is_empty(), "it sets off")
+	if path.is_empty():
+		return
+	var end := FieldGrid.cell_of(path[-1])
+	assert_eq(game.level_of(path[-1]), 0, "it ends on the ground")
+	assert_lte(Vector2(end).distance_to(Vector2(B_STAIR)), 6.0, "beside B, as near its stair as the walk gets")
+
+
+func test_a_locked_house_upstairs_is_walked_to_its_wall_and_no_further() -> void:
 	_two_houses([], true)
 	var to: Vector3 = game.lift(Vector2i(24, 6), 1)
 	var path := _go(game.lift(Vector2i(6, 6), 1), to)
 	assert_false(_reaches(path, to), "B's ground floor is shut: no way up")
-	assert_eq(_stairs_taken(path), [], "so no stair down either")
-	for point: Vector3 in path:
-		assert_eq(game.level_of(point), 1, "as near as the start's floor allows")
+	assert_eq(_stairs_taken(path), [[A_STAIR, 1, 0]], "down A's stair, then as near as the walk gets")
+	_stops_outside_b(path)
 	# From the ground too (the way straight up was cut the same way): it stops outside.
 	path = _go(game.lift(Vector2i(14, 10), 0), to)
 	assert_false(_reaches(path, to))
-	for point: Vector3 in path:
-		var c := FieldGrid.cell_of(point)
-		assert_eq(game.level_of(point), 0)
-		assert_false(c.x >= 19 and c.x <= 28 and c.y >= 1 and c.y <= 10, "not into B's walls")
+	assert_eq(_stairs_taken(path), [])
+	_stops_outside_b(path)
+
+
+func test_a_locked_houses_cellar_is_walked_to_by_its_hatch_outside() -> void:
+	_two_houses([], true, true, true)
+	var to: Vector3 = game.lift(Vector2i(25, 5), -1)
+	# The stair inside B is nearer in a line; its walk stops at B's wall.
+	var path := _go(game.lift(Vector2i(14, 10), 0), to)
+	assert_true(_reaches(path, to), "round by the hatch in the yard")
+	assert_eq(_stairs_taken(path), [[B_HATCH, 0, -1]])
+	path = _go(game.lift(Vector2i(6, 6), 1), to)
+	assert_true(_reaches(path, to), "from A's first floor too")
+	assert_eq(_stairs_taken(path), [[A_STAIR, 1, 0], [B_HATCH, 0, -1]])
+
+
+func test_a_box_tap_searches_the_ground_once_for_its_four_sides() -> void:
+	_two_houses()
+	var box := Vector2i(24, 6)
+	var floor1: FieldGrid = game.levels[1]
+	floor1.set_solid(box, FieldGrid.Solid.LOW)
+	floor1.refresh_paths()
+	game._rooms_of.clear()
+	var ground := _counting(game.grid)
+	var from: Vector3 = game.lift(Vector2i(6, 6), 1)
+	var one := _go(from, game.lift(box + Vector2i(-1, 0), 1))
+	assert_true(_reaches(one, game.lift(box + Vector2i(-1, 0), 1)))
+	var for_one := ground.calls
+	assert_gt(for_one, 0, "one walk searches the ground once")
+	ground.calls = 0
+	var p = game.player
+	p.position = from
+	var stand: Dictionary = game.actions._stand_for(p, "container", game.lift(box, 1))
+	assert_true(_reaches(stand["path"], stand["at"]), "the walk to the side it stands on")
+	assert_true(_walked(game, stand["path"], from))
+	assert_lte(ground.calls, for_one + for_one / 2, "four sides, the ground searched about once")
 
 
 func test_a_room_nothing_leads_to_is_given_up_without_searching_the_ground() -> void:
