@@ -6,7 +6,7 @@ import receiptSchema from '../../schema/receipt.schema.json';
 import { bump, bumpRel } from './ledger';
 import { addSupplies } from './supplies';
 import { receiveDecor } from './domestic/decor_data';
-import { COMMS, COMM_NAME, LOOT_NAME, PLACES, REP_AGE, STAY, TRAIT_BAN, TRAITS } from './data';
+import { COMMS, COMM_NAME, FETCH_WANT, LOOT_NAME, PLACES, REP_AGE, STAY, TRAIT_BAN, TRAITS } from './data';
 import type { Comm, LootKey } from './data';
 import { onDeath } from './death';
 import { repGone } from './dark/state';
@@ -15,6 +15,7 @@ import { hangWhy, hangSymbol } from './domestic/symbols';
 import { drawPerson, isGone, journal, pick, PROFILES, situation, storyOf } from './state';
 import type { Game, LootDeck, Phase } from './state';
 import { breakPromise, burnPyre, checkStopPromises, crewAwayOf, crewRest, keepPromise, noteTarget } from './turn';
+import type { StopPromiseVerdict } from './turn';
 import { noteBroken } from './council_log';
 import { canonical, decodeReceipt, v3Schema } from './stop_receipt';
 import type { StopReceipt } from './stop_receipt';
@@ -114,7 +115,8 @@ export interface FieldSnapshot {
   warm: Record<Comm, number>;
 }
 /** 반영의 까닭 한 줄. 도착 화면과 회기 전망이 이 줄을 그대로 읽는다(화면은 상태를 바꾸지 않는다). */
-export interface FieldLine { k: 'stock' | 'people' | 'promise' | 'symbol'; comm?: Comm; text: string }
+/** k:'stopPromise'는 필드가 닫은 정차에서 판정한 약속 줄(S3 P1)이고 verdict를 함께 단다. 옛 기록에는 이 줄이 없다. */
+export interface FieldLine { k: 'stock' | 'people' | 'promise' | 'symbol' | 'stopPromise'; comm?: Comm; verdict?: 'kept' | 'broken'; text: string }
 /** 귀환 한 번의 반영 기록: 반영 전과 후, 판정, 상징물 쓰임. */
 export interface FieldReturnRecord {
   receiptId: string;
@@ -501,7 +503,8 @@ export function applyFieldReturn(g: Game, departure: AnyDeparture, input: unknow
     const name = personOf(departure, pid).name;
     if (pid !== CAPTAIN_ID && !isGone(g, name)) (g.left ??= []).push(name);
   }
-  closeFieldStop(g, departure, r);
+  // 정차를 닫으며 판정한 약속(현장 조달 등)을 귀환 기록에 한 줄씩 남긴다(S3 P1). 판정 값은 checkStopPromises 그대로다.
+  for (const v of closeFieldStop(g, departure, r)) lines.push(stopPromiseLine(v));
   // 사용자 답 2026-10-29: 남겨진 대표는 하차 명령처럼 그 칸의 다른 사람이 잇는다. 정차를 닫은 뒤에 잇는다:
   // 이번 정차가 기한인 그 칸 약속은 떠난 대표 앞에서 지킴·어김으로 먼저 판정하고, 새 대표는 약속 없이 시작한다.
   for (const pid of lost) {
@@ -542,10 +545,10 @@ export function applyFieldReturn(g: Game, departure: AnyDeparture, input: unknow
  * 굴리지 않는다: 체류 석탄은 영수증 석탄이 이미 뺐고, 위험·전리품·부상·사망·구조·물림은 필드가 적었다.
  * 정차마다 같은 것(장작더미, 돌아온 사람의 자리비움, 쉬는 칸, 정차 약속)은 파견과 같이 센다.
  */
-function closeFieldStop(g: Game, departure: AnyDeparture, r: FieldReceipt): void {
+function closeFieldStop(g: Game, departure: AnyDeparture, r: FieldReceipt): StopPromiseVerdict[] {
   const stop = g.stop;
-  // 지난 구간에 나간 출발의 늦은 영수증은 물자·사람만 반영하고, 지금 정차를 닫거나 노린 갈래 줄에 세지 않는다.
-  if (g.phase !== 'stop' || !stop || stop.done || departure.segment !== g.seg) return;
+  // 지난 구간에 나간 출발의 늦은 영수증은 물자·사람만 반영하고, 지금 정차를 닫거나 노린 갈래 줄에 세지 않는다(약속 판정도 없다).
+  if (g.phase !== 'stop' || !stop || stop.done || departure.segment !== g.seg) return [];
   stop.done = true;
   burnPyre(g);
   const back = new Set(returnedOf(r));
@@ -577,8 +580,22 @@ function closeFieldStop(g: Game, departure: AnyDeparture, r: FieldReceipt): void
   const place = PLACES.find(p => p.id === stop.place) ?? PLACES[0];
   const got = (Object.keys(gains) as LootKey[]).map(k => `${LOOT_NAME[k]} ${gains[k]}`).join(', ');
   journal(g, `${place.name}에 ${STAY[stop.stay].name} 머물렀다(필드 ${r.people.sent.length}명). ${got || '빈손'}.`);
-  checkStopPromises(g, stop.target, gains);
+  const judged = checkStopPromises(g, stop.target, gains);
   noteTarget(g, stop.target);
+  return judged;
+}
+
+/**
+ * 필드가 닫은 정차에서 판정한 약속 한 줄(S3 P1). 영수증 약속 칸의 줄(k:'promise')과 섞이지 않게 k:'stopPromise'.
+ * 현장 조달은 원한 것과 가져온 양을 함께 적는다(양은 정수로, S2 int와 같게 버림). 조사 「과(와)」는 화면이 푼다. 글은 임시 문구다.
+ */
+export function stopPromiseLine(v: StopPromiseVerdict): FieldLine {
+  const did = v.verdict === 'kept' ? '지켰다' : '어겼다';
+  if (v.kind === 'fetch') {
+    const want = FETCH_WANT[v.comm];
+    return { k: 'stopPromise', comm: v.comm, verdict: v.verdict, text: `${COMM_NAME[v.comm]}과(와)의 현장 조달 약속을 ${did}(원한 것 ${want.label}, 가져온 것 ${LOOT_NAME[want.target]} ${Math.trunc(v.got ?? 0)}).` };
+  }
+  return { k: 'stopPromise', comm: v.comm, verdict: v.verdict, text: `${COMM_NAME[v.comm]}과(와)의 약속을 ${did}: ${v.label}.` };
 }
 
 /**

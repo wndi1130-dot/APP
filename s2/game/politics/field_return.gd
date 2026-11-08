@@ -784,7 +784,10 @@ static func apply_field_return(g0: Dictionary, t: Dictionary, departure: Diction
 			if not g.get("left") is Array:
 				g["left"] = []
 			(g["left"] as Array).append(name)
-	_close_field_stop(g, t, departure, receipt)
+	# The promises judged as the stop closed (a field fetch and the rest) leave a line each (S3 P1, s1 the same);
+	# the verdicts themselves are _check_stop_promises' as before.
+	for judged: Dictionary in _close_field_stop(g, t, departure, receipt):
+		lines.append(stop_promise_line(t, judged))
 	# 사용자 답 2026-10-29: another person from the car succeeds a rep left behind or missing,
 	# after the stop is closed: a promise to that car due at this stop is judged first (S1 same order).
 	for person_id: String in lost_ids:
@@ -830,12 +833,12 @@ static func apply_field_return(g0: Dictionary, t: Dictionary, departure: Diction
 ## net of the stay, and the field wrote its own finds, wounds, deaths, rescues and bites.
 ## What every stop does is done as a dispatch does it: the pyre, the away of who came
 ## back, the cars that rest, the stop's promises.
-static func _close_field_stop(g: Dictionary, t: Dictionary, departure: Dictionary, receipt: Dictionary) -> void:
+static func _close_field_stop(g: Dictionary, t: Dictionary, departure: Dictionary, receipt: Dictionary) -> Array:
 	var stop: Variant = g.get("stop")
 	# A late receipt from a departure of an earlier stretch brings its goods and people only:
-	# it neither closes the stop the train stands at now nor counts toward the aimed-at run.
+	# it neither closes the stop the train stands at now nor counts toward the aimed-at run (nor judges a promise).
 	if g["phase"] != "stop" or not stop is Dictionary or bool(stop["done"]) or int(departure["segment"]) != int(g["seg"]):
-		return
+		return []
 	# Loaded when called: train_advance.gd preloads this file.
 	var adv: GDScript = load("res://game/train/train_advance.gd")
 	stop["done"] = true
@@ -885,8 +888,24 @@ static func _close_field_stop(g: Dictionary, t: Dictionary, departure: Dictionar
 	for key: String in gains:
 		got.append("%s %d" % [t["LOOT_NAME"][key], int(gains[key])])  # the ledger's amounts are whole (stop_receipt.ts)
 	_journal(g, "%s에 %s 머물렀다(필드 %d명). %s." % [place["name"], t["STAY"][stop["stay"]]["name"], (receipt["people"]["sent"] as Array).size(), ", ".join(got) if not got.is_empty() else "빈손"])
-	adv._check_stop_promises(g, t, stop["target"], gains)
+	var judged: Array = adv._check_stop_promises(g, t, stop["target"], gains)
 	adv._note_target(g, stop["target"])
+	return judged
+
+
+## One line for a promise judged as the field closed the stop (S3 P1; s1 field_receipt.ts stopPromiseLine).
+## k "stopPromise", not the receipt's own "promise" lines. A field fetch says what was wanted and how much came
+## (whole, as the journal writes it); the josa is the screen's (UiFonts.josa). The words are provisional.
+static func stop_promise_line(t: Dictionary, judged: Dictionary) -> Dictionary:
+	var comm: String = judged["comm"]
+	var did: String = "지켰다" if judged["verdict"] == "kept" else "어겼다"
+	var text: String
+	if judged["kind"] == "fetch":
+		var want: Dictionary = t["FETCH_WANT"][comm]
+		text = "%s과(와)의 현장 조달 약속을 %s(원한 것 %s, 가져온 것 %s %d)." % [t["COMM_NAME"][comm], did, want["label"], t["LOOT_NAME"][want["target"]], int(judged.get("got", 0))]
+	else:
+		text = "%s과(와)의 약속을 %s: %s." % [t["COMM_NAME"][comm], did, judged["label"]]
+	return {"k": "stopPromise", "comm": comm, "verdict": judged["verdict"], "text": text}
 
 
 ## Bodies gone through in the field (decision 423 card 12, the same values as
