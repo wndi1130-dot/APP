@@ -320,8 +320,10 @@ const WEATHER: Dictionary = {
 	"blizzard": {"cloud": 1.0, "sun": 0.16, "fill": 0.95, "veil": 0.93, "veil_color": Color(0.70, 0.73, 0.77), "haze": 0.95, "fall": 1.0},
 	# A sleet stop's dusk (decision 470 line V 0.25, the first stop's view on
 	# 2026-11-08): V 0.248 at fill 1.15, 0.265 at 1.30 (a 1.4 C sleet stop 0.239 ->
-	# 0.254), under the rain's 1.45 (0.267) so a sleet dusk is not the lighter one.
-	# By day the closed sky's give-back sets the light; the night is the band's.
+	# 0.254~0.255), under the rain's 1.45 (0.267) so a sleet dusk is not the lighter
+	# one. At midday the closed sky's give-back sets the light; at night the fill
+	# lifts the band's 0.16 to 0.208 (the field's floor is 0.2, so +4 % there; the
+	# stop cinema, the view from the train and the map edge take all of it).
 	"sleet": {"cloud": 0.96, "sun": 0.32, "fill": 1.3, "veil": 0.86, "veil_color": Color(0.44, 0.46, 0.48), "haze": 0.55, "fall": 0.6},
 	# Rain is the first stop's weather (late autumn +6 C): the fill makes up at dusk
 	# and night what the wet ground and models take (by day the closed sky's give-back
