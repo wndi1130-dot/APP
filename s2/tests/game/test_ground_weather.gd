@@ -11,6 +11,8 @@ const Atmosphere = preload("res://fx/atmosphere.gd")
 const SnowPattern = preload("res://tests/game/test_snow_pattern.gd")
 const SHADER_PATH := "res://game/world/world_vis.gdshader"
 const HOAR_START := "float hoar_weather = smoothstep(0.0, 0.3, fx_frost) * (1.0 - smoothstep(0.5, 0.92, fx_cloud.x)) * (1.0 - smoothstep(0.0, 0.05, max(fx_fall.x, fx_fall.y)));"
+# 눈 색 뒤 base 쓰기 줄(HOAR_PAINT·BLOW_PAINT·POOL_PAINT·SKY_LIFT·빗고리)은 tests/game/test_snow_pattern.gd의
+# AFTER_PAINT_BASE_WRITES도 원문으로 잠근다 — 한 줄을 고치면 두 파일을 함께 고친다.
 const HOAR_WIND := "hoar_weather *= 1.0 - smoothstep(0.5, 0.8, fx_wind.z);"
 const HOAR_MASK := "hoar *= (is_ground ? 1.0 : 0.0) * smoothstep(0.6, 0.9, up) * sky * (1.0 - cover) * (1.0 - smoothstep(0.05, 0.3, trodden)) * (1.0 - smoothstep(0.08, 0.3, chroma)) * smoothstep(0.3, 0.7, 0.5 * grain.g + 0.5 * drift);"
 const HOAR_PAINT := "base = mix(base, FX_RIME, 0.6 * hoar);"

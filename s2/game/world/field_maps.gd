@@ -224,6 +224,12 @@ static func _build_plain(script: Script, band: String) -> Dictionary:
 	# drawn one (decision 471 B4). A map's own rows of those kinds win.
 	if script.resource_path.begins_with(MAP_DIR):
 		NightLights.plan(data)
+	# Closed doors off the ground (upper floors, cellars) are left open, the map's own and the
+	# room splits' alike: nothing opens a door off the ground yet (room_split.gd UPPER_DOOR_STATE,
+	# the one place that says so). Last of the doors, once every map's are all in; locked and
+	# boarded doors and every ground door stay as they are. The list is of the cells as the map
+	# stands here, before MapRing grows it (as room_splits), for the measures and the tests.
+	data["upper_doors_opened"] = RoomSplit.open_upper_doors(data)
 	# Cells the field steers by. What the map names is kept; the rest is worked
 	# out from its train and its edges.
 	var worked: Dictionary = anchors(data)

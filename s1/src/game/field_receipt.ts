@@ -566,7 +566,8 @@ function closeFieldStop(g: Game, departure: AnyDeparture, r: FieldReceipt): void
   const notes = ['필드에서 돌아왔다.'];
   const s = r.stock;
   const gains: Partial<Record<LootKey, number>> = {};
-  for (const [k, v] of [['coal', s.coal], ['food', s.food], ['medicine', s.medicine], ['luxury', s.luxury]] as const) if ((v ?? 0) > 0) gains[k] = v;
+  // 상징물도 담는다: 경비대 현장 조달(FETCH_WANT.guard)이 이 값으로 판정되고 정차 결과에 보인다. 열차 상징물은 applyFieldReturn이 이미 더했다.
+  for (const [k, v] of [['coal', s.coal], ['food', s.food], ['medicine', s.medicine], ['luxury', s.luxury], ['symbol', s.symbol]] as const) if ((v ?? 0) > 0) gains[k] = v;
   const gone = new Set([...r.people.dead, ...r.people.missing, ...r.people.leftBehind]);
   stop.result = {
     passed: false, gains, notes,
