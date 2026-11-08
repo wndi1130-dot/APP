@@ -54,8 +54,13 @@ func _clear() -> void:
 
 func _write_text(at: String, text: String) -> void:
 	var file := FileAccess.open(at, FileAccess.WRITE)
+	# A fixture that failed to land would turn a read-rejects assertion into a false pass (6 Pro 51d24129).
+	assert_not_null(file, "write the fixture " + at)
+	if file == null:
+		return
 	file.store_string(text)
 	file.close()
+	assert_eq(FileAccess.get_file_as_string(at), text, "the fixture is on disk " + at)
 
 
 func _boot() -> Probe:
@@ -80,7 +85,7 @@ func _board(applied: Dictionary = {}) -> Dictionary:
 
 
 func _write_train_board(g: Dictionary, at: String = "") -> void:
-	assert_true(SliceSave.write_train(g, at if at != "" else train_at))
+	assert_true(SliceSave.write_train(g, SliceFlow.start_board()[1], at if at != "" else train_at))
 
 
 ## Rewrites the version of a written slot (slot_board sets it again on any later write) and
@@ -279,7 +284,7 @@ func test_fail_a_bad_record_row_in_the_slot_with_an_applied_backup_does_not_star
 	_left_field()
 	var bad: Dictionary = _board({})
 	bad["fieldReturns"] = {"applied": {}, "records": [{"receiptId": 1, "seg": 0}]}
-	_write_train_board(bad)
+	_write_text(train_at, SliceSave._text(TrainSave.slot_board(bad)))
 	_write_train_board(_board({"ret_resume": true}), train_at + ".bak")
 	var boot: Probe = _boot()
 	assert_false(boot.slice_started)
@@ -357,7 +362,7 @@ func test_keep_a_slot_with_a_bad_record_row_and_no_return_anywhere_starts_the_fi
 	_left_field()
 	var bad: Dictionary = _board({})
 	bad["fieldReturns"] = {"applied": {}, "records": [{"receiptId": 1, "seg": 0}]}
-	_write_train_board(bad)
+	_write_text(train_at, SliceSave._text(TrainSave.slot_board(bad)))
 	_write_train_board(_board({}), train_at + ".bak")
 	var boot: Probe = _boot()
 	assert_not_null(boot.field, "neither board took the return in")

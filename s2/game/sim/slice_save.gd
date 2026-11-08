@@ -18,6 +18,8 @@ const STEPS: Array[String] = ["train", "stop_pick", "field", "receipt", "council
 
 ## Tests only: actual parses of the train candidates in _train_read(), the slot or its backup.
 static var _test_train_parses: int = 0
+static var _test_fail_step: String = ""
+static var _test_retire_fail: int = -1
 
 
 ## The train's fingerprint is of the board as write_train writes it (slot_board: a supplies
@@ -111,6 +113,10 @@ static func _parse(at: String, source: Dictionary = {}) -> Dictionary:
 	if not FileAccess.file_exists(at):
 		return {}
 	var text := FileAccess.get_file_as_string(at)
+	return _parse_text(text, source)
+
+
+static func _parse_text(text: String, source: Variant = null) -> Dictionary:
 	var json := JSON.new()
 	if json.parse(text) != OK or not json.data is Dictionary:
 		return {}
@@ -119,35 +125,26 @@ static func _parse(at: String, source: Dictionary = {}) -> Dictionary:
 	var decoded: Variant = FieldSave.decode_checked(json.data)
 	if not decoded is Dictionary:
 		return {}
-	source["train_sha"] = text.sha256_text()
+	if source is Dictionary:
+		source["train_sha"] = text.sha256_text()
 	return decoded
 
 
 static func write(d: Dictionary, path: String = PATH) -> bool:
-	if not _shape(d):
-		return false
-	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
-	if file == null:
-		return false
-	file.store_string(_text(d))
-	file.flush()
-	var error: Error = file.get_error()
-	file.close()
-	return error == OK and _replace(path)
+	var fail_step := _test_fail_step
+	_test_fail_step = ""
+	return FieldSave.replace_file(path, _text(d), func(text: String) -> String:
+		return "accepted" if _shape(_parse_text(text)) else "unacceptable", fail_step, "slice:%d" % VERSION)
 
 
 ## The S1 board as the train slot holds it (save_slot.gd slot_board: a supplies run carries its
 ## version), through the same temporary-file boundary as the slice slot.
-static func write_train(g: Dictionary, path: String = TrainSave.DEFAULT_PATH, written: Dictionary = {}) -> bool:
-	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
-	if file == null:
-		return false
+static func write_train(g: Dictionary, t: Dictionary, path: String = TrainSave.DEFAULT_PATH, written: Dictionary = {}) -> bool:
+	var fail_step := _test_fail_step
+	_test_fail_step = ""
 	var text := _text(TrainSave.slot_board(g))
-	file.store_string(text)
-	file.flush()
-	var error: Error = file.get_error()
-	file.close()
-	if error != OK or not _replace(path, true):
+	if not FieldSave.replace_file(path, text, func(value: String) -> String:
+		return String(_train_candidate(value, t)["status"]), fail_step, ""):
 		return false
 	written["train_sha"] = text.sha256_text()
 	return true
@@ -159,35 +156,64 @@ static func _text(d: Dictionary) -> String:
 	return JSON.stringify(FieldSave._encode(d), "", false, true)
 
 
-static func _replace(path: String, train_slot: bool = false) -> bool:
-	var backup := path + ".bak"
-	if FileAccess.file_exists(path):
-		var previous := _parse(path)
-		var valid: bool = not previous.is_empty() and (previous.get("seg") is int or previous.get("seg") is float) if train_slot else _shape(previous)
-		var moved := backup if valid else path + ".broken"
-		if FileAccess.file_exists(moved) and DirAccess.remove_absolute(moved) != OK:
-			return false
-		if DirAccess.rename_absolute(path, moved) != OK:
-			return false
-	if DirAccess.rename_absolute(path + ".tmp", path) == OK:
-		return true
-	if not FileAccess.file_exists(path) and FileAccess.file_exists(backup):
-		DirAccess.rename_absolute(backup, path)
-	return false
-
-
 static func read(path: String = PATH) -> Dictionary:
 	for at: String in [path, path + ".bak"]:
-		var d := _parse(at)
+		if not FileAccess.file_exists(at):
+			continue
+		var bytes := FileAccess.get_file_as_bytes(at)
+		var text := bytes.get_string_from_utf8()
+		var d := _parse_text(text)
 		if _shape(d):
+			if at == path:
+				FieldSave.remember_good(path, bytes, "slice:%d" % VERSION)
 			return d
 	return {}
 
 
 static func clear(path: String = PATH) -> void:
+	FieldSave.forget_good(path)
 	for at: String in [path, path + ".tmp", path + ".bak", path + ".broken"]:
 		if FileAccess.file_exists(at):
 			DirAccess.remove_absolute(at)
+
+
+## Move accepted counterparts first so a failed retirement still leaves a blocking cause.
+static func retire_plan(states: Dictionary) -> Array:
+	var primary: String = String(states.get("primary", "absent"))
+	var backup: String = String(states.get("backup", "absent"))
+	var blocked: bool = primary == "newer" or backup == "newer" or (
+		(primary != "absent" or backup != "absent") and primary != "accepted" and backup != "accepted")
+	var plan: Array = []
+	if not blocked:
+		return plan
+	for status: String in ["accepted", "unacceptable", "newer"]:
+		for slot: String in ["primary", "backup"]:
+			if String(states.get(slot, "absent")) == status:
+				plan.append({"slot": slot, "why": "counterpart" if status == "accepted" else status})
+	return plan
+
+
+## Recheck both candidates at the menu boundary before moving the planned files.
+static func retire_blocked_train(path: String, t: Dictionary) -> Dictionary:
+	var fail_at := _test_retire_fail
+	_test_retire_fail = -1
+	var states: Dictionary = {}
+	for slot: String in ["primary", "backup"]:
+		var at := path if slot == "primary" else path + ".bak"
+		states[slot] = String(_train_candidate(FileAccess.get_file_as_string(at), t)["status"]) if FileAccess.file_exists(at) else "absent"
+	var moved: Array = []
+	for row: Dictionary in retire_plan(states):
+		var slot: String = row["slot"]
+		var at := path if slot == "primary" else path + ".bak"
+		var target := path + (".primary.broken" if slot == "primary" else ".bak.broken")
+		if fail_at == moved.size() + 1:
+			return {"ok": false, "moved": moved, "failed": slot}
+		var saved := FieldSave.preserve_move(at, target, String(row["why"]))
+		if saved == "":
+			return {"ok": false, "moved": moved, "failed": slot}
+		moved.append(saved)
+		FieldSave.forget_good(path)
+	return {"ok": true, "moved": moved, "failed": ""}
 
 
 ## The board _train_read accepts, and its hash in `source` (round-trip checks read a written
@@ -216,36 +242,45 @@ static func _train_read(path: String, t: Dictionary) -> Dictionary:
 		found = true
 		_test_train_parses += 1
 		var text := FileAccess.get_file_as_string(at)
-		var json := JSON.new()
-		var raw: Variant = null
-		if json.parse(text) == OK:
-			raw = json.data
-		# The version is read before the codec: a newer save is newer even where this build's
-		# codec refuses one of its other values.
-		var version: Variant = _train_version(raw)
-		if version != null and float(version) > float(TrainSave.SAVE_VERSION):
-			newer = true
-			continue
 		# The first accepted candidate stands: a later one is read for a newer version only,
 		# never decoded or checked, so it can neither replace the board nor cost a second decode.
 		if accepted:
+			var json := JSON.new()
+			var raw: Variant = json.data if json.parse(text) == OK else null
+			var version: Variant = _train_version(raw)
+			if version != null and float(version) > float(TrainSave.SAVE_VERSION):
+				newer = true
 			continue
-		var decoded: Variant = FieldSave.decode_checked(raw)
-		if not decoded is Dictionary:
+		var candidate := _train_candidate(text, t)
+		if candidate["status"] == "newer":
+			newer = true
 			continue
-		var loaded: Dictionary = TrainSave.read_save(decoded, t)
-		if not bool(loaded.get("ok", false)):
-			continue
-		var candidate: Dictionary = loaded["g"]
-		if candidate.has("campaign") and RouteState.problem(candidate, t) != "":
-			continue
-		if not _returns_whole(candidate):
+		if candidate["status"] != "accepted":
 			continue
 		accepted = true
-		g = candidate
+		g = candidate["g"]
 		sha = text.sha256_text()
 	return {"status": "newer" if newer else ("accepted" if accepted else ("unacceptable" if found else "absent")),
 		"g": g, "sha": sha, "newer": newer}
+
+
+## Version precedes the codec; all other checks match the reader's accepted board.
+static func _train_candidate(text: String, t: Dictionary) -> Dictionary:
+	var json := JSON.new()
+	var raw: Variant = json.data if json.parse(text) == OK else null
+	var version: Variant = _train_version(raw)
+	if version != null and float(version) > float(TrainSave.SAVE_VERSION):
+		return {"status": "newer", "g": {}}
+	var decoded: Variant = FieldSave.decode_checked(raw)
+	if not decoded is Dictionary:
+		return {"status": "unacceptable", "g": {}}
+	var loaded: Dictionary = TrainSave.read_save(decoded, t)
+	if not bool(loaded.get("ok", false)):
+		return {"status": "unacceptable", "g": {}}
+	var g: Dictionary = loaded["g"]
+	if (g.has("campaign") and RouteState.problem(g, t) != "") or not _returns_whole(g):
+		return {"status": "unacceptable", "g": {}}
+	return {"status": "accepted", "g": g}
 
 
 ## The slot's version as a number, or null when the file has none. A board with a key that is

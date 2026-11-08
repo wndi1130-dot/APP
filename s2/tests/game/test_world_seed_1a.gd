@@ -124,8 +124,10 @@ func test_problem_accepts_old_and_valid_campaigns() -> void:
 
 func test_train_save_and_field_resume_keep_seed() -> void:
 	SliceSave.clear(TRAIN_PATH)
-	var g: Dictionary = _started()
-	assert_true(SliceSave.write_train(g, TRAIN_PATH))
+	var board: Array = SliceFlow.start_board()
+	var g: Dictionary = RouteState.start(board[0], "run_1a", "-9223372036854775808")
+	g["phase"] = "travel"
+	assert_true(SliceSave.write_train(g, board[1], TRAIN_PATH))
 	var loaded: Dictionary = SliceSave._parse(TRAIN_PATH)
 	assert_eq(RouteState.problem(loaded), "")
 	assert_eq(loaded.get("campaign", {}).get("world_seed"), "-9223372036854775808")

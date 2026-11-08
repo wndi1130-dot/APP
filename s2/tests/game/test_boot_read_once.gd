@@ -98,7 +98,7 @@ func _write_train(applied: Dictionary) -> void:
 	TrainDom.ensure(g)
 	TrainSave.fill_defaults(g)
 	g["fieldReturns"] = {"applied": applied, "records": []}
-	assert_true(SliceSave.write_train(g, train_path))
+	assert_true(SliceSave.write_train(g, board[1], train_path))
 
 
 ## The board boot_choice decides over, the same one boot reads.
