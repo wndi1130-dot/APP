@@ -43,6 +43,27 @@ func test_take_keeps_order_and_never_exceeds_capacity() -> void:
 	assert_eq(items, ["plank", "symbol_bell", "cloth", "plank"])
 
 
+## 열차 왕복 번(코디 12): 하역 번 + (마지막 하역·정차 시작 뒤 집에 들어갔으면 1). 하역으로 끝난 정차는 하역 번 그대로.
+func test_round_trips_count_the_open_last_leg_only_when_it_left_the_train() -> void:
+	var start := Record.begin("houses_03", [1, 2], Vector3.ZERO, {"playtest_record": true, "driver": "bot"})
+	assert_eq(Record.summary(start)["train_round_trips"], 0, "아무 데도 안 감")
+	assert_true(Record.summary(start)["ended_at_train"])
+	var s := Record.reduce(start, {"kind": "enter", "building": 1})
+	assert_eq(Record.summary(s)["train_round_trips"], 1, "열차 -> 집, 끝 토막 열림 = 왕복 하나")
+	assert_false(Record.summary(s)["ended_at_train"])
+	s = Record.reduce(s, {"kind": "unload", "items": 3})
+	assert_eq(Record.summary(s)["train_round_trips"], 1, "하역으로 끝남 = 하역 번")
+	assert_true(Record.summary(s)["ended_at_train"])
+	s = Record.reduce(s, {"kind": "enter", "building": 2})
+	assert_eq(Record.summary(s)["train_round_trips"], 2, "하역 뒤 다시 집 = 하역 번 + 1")
+	s = Record.reduce(s, {"kind": "unload", "items": 0})
+	assert_eq(Record.summary(s)["train_round_trips"], 2, "빈 하역은 하역이 아님")
+	s = Record.reduce(s, {"kind": "enter", "building": 99})
+	s = Record.reduce(Record.reduce(s, {"kind": "unload", "items": 1}), {"kind": "enter", "building": 99})
+	assert_eq(Record.summary(s)["train_round_trips"], 2, "지도 집 목록 밖 건물은 집에 든 것으로 안 셈")
+	assert_eq(Record.summary(s)["unload_trips"], 2)
+
+
 func test_record_opt_in_and_human_bot_use_identical_fields() -> void:
 	assert_eq(Record.begin("houses_03", [], Vector3.ZERO), {})
 	assert_eq(Record.begin("houses_03", [], Vector3.ZERO, {"playtest_record": false}), {})

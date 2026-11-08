@@ -30,8 +30,11 @@ func test_per_unit_walk_columns() -> void:
 	var old_record := _record("houses_03", 3)
 	old_record.erase("inside_walk_s")
 	assert_false(Summary.parse_record(JSON.stringify(old_record))["row"].has("inside_per_box"), "분자 없는 옛 기록")
+	assert_false(row.has("train_per_round"), "왕복 번 없는 옛 기록은 ① 초/왕복 없음")
+	var rounds: Dictionary = Summary.parse_record(JSON.stringify(_record("houses_03", 4, {"train_round_trips": 3})))["row"]
+	assert_almost_eq(float(rounds.get("train_per_round", -1.0)), 50.0 / 3.0, 1e-9, "① 50초 / 왕복 3")
 	var keys := Summary.COLUMNS.map(func(c: Array) -> String: return c[0])
-	for key: String in ["unload_trips", "inside_per_box", "between_per_house", "train_per_trip"]:
+	for key: String in ["unload_trips", "train_round_trips", "inside_per_box", "between_per_house", "train_per_trip", "train_per_round"]:
 		assert_has(keys, key, "표 칸 " + key)
 
 

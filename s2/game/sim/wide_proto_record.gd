@@ -23,7 +23,9 @@ static func begin(place: String, buildings: Array, station: Vector3, options: Di
 		"unload_trips": 0, "unloaded_items": 0,
 		"train_walk_s": 0.0, "between_walk_s": 0.0, "inside_walk_s": 0.0,
 		"walk_inside": false, "walk_pending_s": 0.0, "walk_unload": false, "walk_entered": false,
-		"upper_search_s": 0.0, "upper_rooms": {}, "upper_boxes": {}}
+		"upper_search_s": 0.0, "upper_rooms": {}, "upper_boxes": {},
+		# 마지막으로 열차를 떠난 뒤(정차 시작·하역) 집에 들어갔나 — 열차 왕복 번을 세는 데 쓴다.
+		"out_since_train": false}
 
 
 static func reduce(before: Dictionary, event: Dictionary) -> Dictionary:
@@ -51,6 +53,7 @@ static func reduce(before: Dictionary, event: Dictionary) -> Dictionary:
 		var id := int(event.get("building", -1))
 		if out["buildings"].has(id):
 			out["entered"][id] = true
+			out["out_since_train"] = true
 			var room := int(event.get("room", -1))
 			if int(event.get("level", 0)) != 0 and room >= 0:
 				out["upper_rooms"]["%d:%d" % [int(event["level"]), room]] = true
@@ -72,6 +75,7 @@ static func reduce(before: Dictionary, event: Dictionary) -> Dictionary:
 	elif kind == "unload" and int(event.get("items", 0)) > 0:
 		out["unload_trips"] += 1
 		out["unloaded_items"] += int(event["items"])
+		out["out_since_train"] = false
 		if not out["walk_inside"]:
 			out["walk_unload"] = true
 	return out
@@ -92,7 +96,11 @@ static func summary(value: Dictionary) -> Dictionary:
 		"upper_search_s": value["upper_search_s"], "upper_rooms_entered": value["upper_rooms"].size(),
 		"upper_boxes_opened": value["upper_boxes"].size(),
 		"train_walk_s": value["train_walk_s"] + value["walk_pending_s"], "between_walk_s": value["between_walk_s"],
-		"inside_walk_s": value["inside_walk_s"]}
+		"inside_walk_s": value["inside_walk_s"],
+		# 열차 왕복 번(코디 12, 11-08): 하역마다 한 번, 마지막 하역(없으면 정차 시작) 뒤 집에 들어갔으면 하나 더 —
+		# 첫 토막(열차 -> 첫 집)과 그 끝 토막이 합쳐 왕복 하나. 하역으로 끝난 정차는 하역 번 그대로.
+		"ended_at_train": not bool(value.get("out_since_train", false)),
+		"train_round_trips": int(value["unload_trips"]) + (1 if bool(value.get("out_since_train", false)) else 0)}
 
 
 static func finish(value: Dictionary, clock: Callable, writer: Callable) -> Error:

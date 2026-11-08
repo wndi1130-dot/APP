@@ -44,11 +44,13 @@ const COLUMNS := [
 	["upper_rooms_entered", "위층 방", 0],
 	["upper_boxes_opened", "위층 상자", 0],
 	["unload_trips", "하역 번", 0],
+	["train_round_trips", "열차 왕복 번", 0],
 	["inside_per_box", "③ 초/상자", 1],
 	["between_per_house", "② 초/집", 1],
 	# 분모는 하역 번. 끝 토막이 하역으로 끝나는 판과 집에서 끝나는 판이 섞여 「왕복 번」을 정확히 셀 수 없어
 	# 하역 번 그대로 두고, 첫·끝 토막도 분자에 들어 있음을 칸 이름에 적는다(코디 12, 11-08).
 	["train_per_trip", "① 초/하역(첫·끝 토막 포함)", 1],
+	["train_per_round", "① 초/왕복", 1],
 ]
 ## 나눈 값(코디 12, 11-08): 지도끼리 집·상자 수가 달라도 맞대게 판마다 나눈다. [칸, 분자, 분모].
 ## 분모가 0이거나 둘 중 하나가 기록에 없으면 그 판은 「기록 없음」(평균에서 빠짐).
@@ -56,6 +58,8 @@ const DERIVED := [
 	["inside_per_box", "inside_walk_s", "opened_boxes"],
 	["between_per_house", "between_walk_s", "entered_houses"],
 	["train_per_trip", "train_walk_s", "unload_trips"],
+	# 왕복 번은 기록기의 train_round_trips(11-08 뒤 판만). 옛 판은 「기록 없음」.
+	["train_per_round", "train_walk_s", "train_round_trips"],
 ]
 ## 그림 칸: [값 칸, 판 제목]
 const METRICS := [
