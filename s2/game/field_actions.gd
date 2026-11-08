@@ -280,13 +280,49 @@ func go_and_do(p, kind: String, key, at: Vector3, verb: String = "") -> void:
 		var lv: int = game.level_of(at)
 		var c: Vector2i = lg.nearest_walkable(FieldGrid.cell_of(at), false, 2)
 		if lg.blocks_body(FieldGrid.cell_of(at)):
-			stand = game.lift(_side_cell(lg, FieldGrid.cell_of(at), p.position), lv)
+			# A door or window is used from the walker's side; a box or a spot from
+			# whichever side the walk gets to first (not a pocket boxed in by furniture).
+			var side: Vector2i = _side_cell(lg, FieldGrid.cell_of(at), p.position) if kind in ["door", "window"] \
+				else _walked_side(lg, FieldGrid.cell_of(at), lv, p.position)
+			stand = game.lift(side, lv)
 		elif FieldGrid.cell_of(at) != c:
 			stand = game.lift(c, lv)
 	if p.position.distance_to(stand) <= REACH:
 		_do_goal(p)
 	else:
 		p.go_to(game.find_path(p.position, stand, false), p.running)
+
+
+## The walkable neighbour of a box or spot cell (on floor lv) the walker gets to by
+## the shortest walk; the one nearest in a straight line (_side_cell) when the walk
+## gets to none of them, as before.
+func _walked_side(lg, c: Vector2i, lv: int, from: Vector3) -> Vector2i:
+	var best := c
+	var best_walk := INF
+	for o in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		var n: Vector2i = c + o
+		if not lg.people_can_walk(n) or lg.blocks_body(n):
+			continue
+		var walk: float = _walk_length(from, game.lift(n, lv))
+		if walk < best_walk:
+			best_walk = walk
+			best = n
+	return best if best_walk < INF else _side_cell(lg, c, from)
+
+
+## How long the walk from `from` to `to` is, stairs and all (INF when it stops short).
+func _walk_length(from: Vector3, to: Vector3) -> float:
+	if FieldGrid.cell_of(from) == FieldGrid.cell_of(to) and game.level_of(from) == game.level_of(to):
+		return 0.0
+	var path: PackedVector3Array = game.find_path(from, to, false)
+	if path.is_empty() or path[path.size() - 1].distance_to(to) > 0.01:
+		return INF
+	var length := 0.0
+	var last := from
+	for point: Vector3 in path:
+		length += last.distance_to(point)
+		last = point
+	return length
 
 
 ## The walkable neighbour of a door/window cell on the walker's side.
