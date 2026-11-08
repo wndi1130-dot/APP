@@ -41,6 +41,7 @@ const CONTACT_SHADER = preload("res://fx/shaders/contact_shade.gdshader")
 const BuildingView = preload("res://game/world/building_view.gd")
 const BuildPace = preload("res://game/world/build_pace.gd")
 const GroundLook = preload("res://game/world/ground_look.gd")
+const GroundModels = preload("res://game/world/ground_models.gd")
 const StopGround = preload("res://game/world/stop_ground.gd")
 ## Unlit car windows: dark glass. Lit ones take FxState.LAMP.
 const WINDOW_DARK := Color(0.16, 0.16, 0.17)
@@ -782,7 +783,8 @@ func _bake_container_chunk(key: Vector3i) -> void:
 	for id: String in chunk["ids"]:
 		marked = _bake_container(st, rims, id) or marked
 	node.mesh = st.commit()
-	# The empty marks' dark rims, a child drawn with contact_shade (as update_ground's).
+	# The empty marks' dark rims, a child drawn with contact_shade at RIM_STRENGTH
+	# (the ground things' rims have their own ground_rim.gdshader).
 	var rim_node := node.get_node_or_null("Rim") as MeshInstance3D
 	if marked and rim_node == null:
 		rim_node = MeshInstance3D.new()
@@ -856,9 +858,6 @@ static func _empty_rims(st: SurfaceTool, at: Vector3, sky: float) -> void:
 		_rim_quad(st, rim)
 
 
-## What lies on the ground (game.ground_items, shapes from ground_look.gd): one
-## mesh a level, made again only when the list has changed; under it the things'
-## dark rims (ground_look.rim), a child mesh drawn with contact_shade.gdshader.
 func update_sleds(sleds: Array, people: Array) -> void:
 	if not level_roots.has(0) or (sleds.is_empty() and sled_mesh == null):
 		return
@@ -913,43 +912,138 @@ static func _sled_rope(surface: SurfaceTool, from: Vector3, to: Vector3) -> void
 		surface.add_vertex(corners[index])
 
 
+var _drawn_ground: Dictionary = {}
+var _drawn_ground_sig: int = -1
+var _ground_cells: Dictionary = {}  # floor -> queried cell -> blocked
+var _ground_grids: Dictionary = {}
+var _ground_revisions: Dictionary = {}
+var _ground_recording: bool = false
+
+
+static func _ground_signature(items: Array, roots: Dictionary) -> int:
+	var floors: Array = roots.keys()
+	floors.sort()
+	var root_ids: Array[int] = []
+	for lv in floors:
+		root_ids.append(roots[lv].get_instance_id() if is_instance_valid(roots[lv]) else 0)
+	return hash([items.hash(), floors, root_ids])
+
+
+var _ground_rim_material: ShaderMaterial
+
+
+## What lies on the ground (game.ground_items, shapes from ground_look.gd): one
+## mesh a level, made again only when the list or the floors have changed; under
+## it the things' dark rims (ground_look.rim), a child mesh drawn with
+## ground_rim.gdshader, each as dark as its width (ground_look.rim_strength).
 func update_ground(items: Array) -> void:
-	var sig := items.hash()
-	if sig == _ground_sig or level_roots.is_empty():
-		return
+	var sig: int = _ground_signature(items, level_roots)
+	if not level_roots.is_empty() and sig == _ground_sig and sig == _drawn_ground_sig:
+		var changed := false
+		for lv: int in _ground_cells:
+			var floor_grid: FieldGrid = levels.get(lv, grid if lv == 0 else null)
+			var revision: int = floor_grid.revision if floor_grid != null else -1
+			if floor_grid == _ground_grids[lv] and revision == _ground_revisions[lv]:
+				continue
+			# A door revision alone does not change placement; read only old queries.
+			for cell: Vector2i in _ground_cells[lv]:
+				if _ground_blocked(cell, lv) != bool(_ground_cells[lv][cell]):
+					changed = true
+					break
+			if changed:
+				break
+			_ground_grids[lv] = floor_grid
+			_ground_revisions[lv] = revision
+		if not changed:
+			return
 	_ground_sig = sig
-	var tools: Dictionary = {}
-	var rims: Dictionary = {}
-	for piece: Dictionary in GroundLook.pieces(items):
-		var lv: int = piece["lv"]
-		if not level_roots.has(lv):
+	_drawn_ground.clear()
+	_ground_cells.clear()
+	_ground_grids.clear()
+	_ground_revisions.clear()
+	# A removed root may leave a live mesh or a freed cache entry.
+	for lv in ground_nodes.keys():
+		if not is_instance_valid(ground_nodes[lv]):
+			ground_nodes.erase(lv)
 			continue
-		if not tools.has(lv):
-			tools[lv] = _begin()
-			rims[lv] = _begin()
-		box(tools[lv], piece["size"], piece["at"], piece["color"])
-		var rim: Dictionary = GroundLook.rim(piece)
-		rim["sky"] = sky_alpha(grid, FieldGrid.cell_of(piece["at"])) if lv == 0 else 0.0
-		_rim_quad(rims[lv], rim)
-	for lv in ground_nodes:
 		ground_nodes[lv].mesh = null
 		(ground_nodes[lv].get_node("Rim") as MeshInstance3D).mesh = null
+	if level_roots.is_empty():
+		_drawn_ground_sig = -1
+		_ground_sig = -1
+		return
+	var tools: Dictionary = {}
+	var rims: Dictionary = {}
+	_ground_recording = true
+	var pieces: Array = GroundLook.pieces(items, _ground_blocked)
+	_ground_recording = false
+	for piece: Dictionary in pieces:
+		var lv: int = piece["lv"]
+		if not is_instance_valid(level_roots.get(lv)):
+			continue
+		if not tools.has(lv):
+			tools[lv] = GroundModels.begin()
+			rims[lv] = _begin()
+		_append_ground(tools[lv], piece)
+		var drawn: Dictionary = piece.duplicate()
+		drawn["order"] = _drawn_ground.size()
+		_drawn_ground[int(piece["item"])] = drawn
+		var rim: Dictionary = GroundLook.rim(piece)
+		rim["sky"] = sky_alpha(grid, FieldGrid.cell_of(piece["at"])) if lv == 0 and grid != null else 0.0
+		_rim_quad(rims[lv], rim, GroundLook.rim_strength(float(piece["rim"])))
 	for lv in tools:
 		if not ground_nodes.has(lv):
+			if _ground_rim_material == null:
+				_ground_rim_material = ShaderMaterial.new()
+				_ground_rim_material.shader = preload("res://fx/shaders/ground_rim.gdshader")
+				_ground_rim_material.set_shader_parameter("core", GroundLook.RIM_CORE)
+				_ground_rim_material.set_shader_parameter("snow_keep", GroundLook.RIM_SNOW_KEEP)
+				_ground_rim_material.render_priority = Material.RENDER_PRIORITY_MIN
 			ground_nodes[lv] = _mesh_node(lv)
 			var rim_node := MeshInstance3D.new()
 			rim_node.name = "Rim"
-			rim_node.material_override = _contact_material("rim")
+			rim_node.material_override = _ground_rim_material
 			rim_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			ground_nodes[lv].add_child(rim_node)
-		ground_nodes[lv].mesh = tools[lv].commit()
+		elif ground_nodes[lv].get_parent() != level_roots[lv]:
+			ground_nodes[lv].reparent(level_roots[lv], false)
+		ground_nodes[lv].mesh = GroundModels.commit(tools[lv])
 		(ground_nodes[lv].get_node("Rim") as MeshInstance3D).mesh = rims[lv].commit()
+	_drawn_ground_sig = sig
+
+
+## Picking and drawing share the same list, root and cell invalidation checks.
+func drawn_ground(items: Array) -> Dictionary:
+	update_ground(items)
+	return _drawn_ground
+
+
+func _ground_blocked(cell: Vector2i, lv: int) -> bool:
+	var floor_grid: FieldGrid = levels.get(lv, grid if lv == 0 else null)
+	var blocked: bool = floor_grid != null and floor_grid.solid_at(cell) != FieldGrid.Solid.NONE
+	if _ground_recording:
+		if not _ground_cells.has(lv):
+			_ground_cells[lv] = {}
+			_ground_grids[lv] = floor_grid
+			_ground_revisions[lv] = floor_grid.revision if floor_grid != null else -1
+		_ground_cells[lv][cell] = blocked
+	return blocked
+
+
+static func _append_ground(batch: GroundModels.Batch, piece: Dictionary) -> void:
+	var model: String = piece["model"]
+	var template: Dictionary = GroundModels.template(model) if not model.is_empty() else {}
+	if not template.is_empty():
+		GroundModels.append_template(batch, template, piece["at"], piece["yaw"])
+	else:
+		GroundModels.append_box(batch, piece["size"], piece["at"], piece["color"], piece["yaw"])
 
 
 ## One rim quad (ground_look.rim) flat on the floor: the thing's share of it, the
 ## strength and whether it lies open to the sky (rim "sky", 1 if not given; 0
 ## under a roof, as the floors' vertex alpha) go in the vertex colour
-## (contact_shade.gdshader keeps it full indoors whatever the season).
+## (contact_shade.gdshader and ground_rim.gdshader keep it full indoors whatever
+## the season). The empty marks' bars take the default strength.
 static func _rim_quad(st: SurfaceTool, rim: Dictionary, strength: float = GroundLook.RIM_STRENGTH) -> void:
 	var at: Vector3 = rim["at"]
 	var h: Vector2 = (rim["size"] as Vector2) * 0.5
@@ -957,11 +1051,12 @@ static func _rim_quad(st: SurfaceTool, rim: Dictionary, strength: float = Ground
 	var c := Color(inner.x, inner.y, strength, float(rim.get("sky", 1.0)))
 	var corners := [Vector3(-h.x, 0, -h.y), Vector3(h.x, 0, -h.y), Vector3(h.x, 0, h.y), Vector3(-h.x, 0, h.y)]
 	var uvs := [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
+	var rotation := Basis(Vector3.UP, float(rim.get("yaw", 0.0)))
 	for idx in [0, 1, 2, 0, 2, 3]:
 		st.set_color(c)
 		st.set_uv(uvs[idx])
 		st.set_normal(Vector3.UP)
-		st.add_vertex(at + corners[idx])
+		st.add_vertex(at + rotation * (corners[idx] as Vector3))
 
 
 ## The contact shades' materials: "rim" round the things on the ground (a crisp
