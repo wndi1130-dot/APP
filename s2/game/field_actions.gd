@@ -274,55 +274,69 @@ func go_and_do(p, kind: String, key, at: Vector3, verb: String = "") -> void:
 	if kind == "item":
 		p.brain["goal"]["ground_item"] = ground_item
 	p.target_zombie = {}
+	var stand: Dictionary = _stand_for(p, kind, at)
+	if p.position.distance_to(stand["at"]) <= REACH:
+		_do_goal(p)
+	else:
+		var path: PackedVector3Array = stand["path"]
+		p.go_to(path if not path.is_empty() else game.find_path(p.position, stand["at"], false), p.running)
+
+
+## Where `p` stands to use the thing at `at`, and the walk there when choosing the
+## spot already made it (else empty). A door or a window is used from the walker's
+## side; a box or a spot from whichever side the walk gets to first (not a pocket
+## boxed in by furniture).
+func _stand_for(p, kind: String, at: Vector3) -> Dictionary:
 	var stand: Vector3 = at
+	var path := PackedVector3Array()
 	if kind in ["door", "window", "container", "spot", "manhole"]:
 		var lg = game.grid_at(at)
 		var lv: int = game.level_of(at)
 		var c: Vector2i = lg.nearest_walkable(FieldGrid.cell_of(at), false, 2)
 		if lg.blocks_body(FieldGrid.cell_of(at)):
-			# A door or window is used from the walker's side; a box or a spot from
-			# whichever side the walk gets to first (not a pocket boxed in by furniture).
-			var side: Vector2i = _side_cell(lg, FieldGrid.cell_of(at), p.position) if kind in ["door", "window"] \
-				else _walked_side(lg, FieldGrid.cell_of(at), lv, p.position)
-			stand = game.lift(side, lv)
+			if kind in ["door", "window"]:
+				stand = game.lift(_side_cell(lg, FieldGrid.cell_of(at), p.position), lv)
+			else:
+				var side: Dictionary = _walked_side(lg, FieldGrid.cell_of(at), lv, p.position)
+				stand = game.lift(side["cell"], lv)
+				path = side["path"]
 		elif FieldGrid.cell_of(at) != c:
 			stand = game.lift(c, lv)
-	if p.position.distance_to(stand) <= REACH:
-		_do_goal(p)
-	else:
-		p.go_to(game.find_path(p.position, stand, false), p.running)
+	return {"at": stand, "path": path}
 
 
 ## The walkable neighbour of a box or spot cell (on floor lv) the walker gets to by
-## the shortest walk; the one nearest in a straight line (_side_cell) when the walk
-## gets to none of them, as before.
-func _walked_side(lg, c: Vector2i, lv: int, from: Vector3) -> Vector2i:
-	var best := c
-	var best_walk := INF
+## the shortest walk, and that walk ({"cell", "path"}); the one nearest in a straight
+## line (_side_cell, no walk) when the walk gets to none of them, as before.
+func _walked_side(lg, c: Vector2i, lv: int, from: Vector3) -> Dictionary:
+	var best := {"cell": c, "path": PackedVector3Array(), "length": INF}
 	for o in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 		var n: Vector2i = c + o
 		if not lg.people_can_walk(n) or lg.blocks_body(n):
 			continue
-		var walk: float = _walk_length(from, game.lift(n, lv))
-		if walk < best_walk:
-			best_walk = walk
-			best = n
-	return best if best_walk < INF else _side_cell(lg, c, from)
+		var walk: Dictionary = _walk_to(from, game.lift(n, lv))
+		if float(walk["length"]) < float(best["length"]):
+			best = walk
+			best["cell"] = n
+	if float(best["length"]) == INF:
+		return {"cell": _side_cell(lg, c, from), "path": PackedVector3Array()}
+	return best
 
 
-## How long the walk from `from` to `to` is, stairs and all (INF when it stops short).
-func _walk_length(from: Vector3, to: Vector3) -> float:
+## The walk from `from` to `to`, stairs and all, and how long it is ({"path",
+## "length"}; INF when it stops short, 0 and no walk when already there).
+func _walk_to(from: Vector3, to: Vector3) -> Dictionary:
 	if FieldGrid.cell_of(from) == FieldGrid.cell_of(to) and game.level_of(from) == game.level_of(to):
-		return 0.0
+		return {"path": PackedVector3Array(), "length": 0.0}
 	var path: PackedVector3Array = game.find_path(from, to, false)
 	if path.is_empty() or path[path.size() - 1].distance_to(to) > 0.01:
-		return INF
+		return {"path": path, "length": INF}
 	var length := 0.0
 	var last := from
 	for point: Vector3 in path:
 		length += last.distance_to(point)
 		last = point
-	return length
+	return {"path": path, "length": length}
 
 
 ## The walkable neighbour of a door/window cell on the walker's side.
