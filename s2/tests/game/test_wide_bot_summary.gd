@@ -17,6 +17,24 @@ static func _record(place: String, seed_value: int, extra: Dictionary = {}) -> D
 const NEW_KEYS := ["train_walk_s", "between_walk_s", "inside_walk_s", "upper_search_s", "upper_rooms_entered", "upper_boxes_opened"]
 
 
+## 나눈 값 셋(코디 12): ③ 집 안 ÷ 연 상자, ② 집 사이 ÷ 들어간 집, ① 열차 ÷ 하역 번. 분모 0·없음이면 칸 없음(「기록 없음」).
+func test_per_unit_walk_columns() -> void:
+	var row := _row("houses_03", 1)
+	assert_almost_eq(float(row.get("inside_per_box", -1.0)), 40.0 / 9.0, 1e-9, "③ 40초 / 상자 9")
+	assert_almost_eq(float(row.get("between_per_house", -1.0)), 30.0 / 4.0, 1e-9, "② 30초 / 집 4")
+	assert_almost_eq(float(row.get("train_per_trip", -1.0)), 50.0 / 2.0, 1e-9, "① 50초 / 하역 2")
+	var zero: Dictionary = Summary.parse_record(JSON.stringify(_record("houses_03", 2, {"unload_trips": 0, "opened_boxes": 0})))["row"]
+	assert_false(zero.has("train_per_trip"), "하역 0번이면 나누지 않음")
+	assert_false(zero.has("inside_per_box"), "상자 0개면 나누지 않음")
+	assert_true(zero.has("between_per_house"))
+	var old_record := _record("houses_03", 3)
+	old_record.erase("inside_walk_s")
+	assert_false(Summary.parse_record(JSON.stringify(old_record))["row"].has("inside_per_box"), "분자 없는 옛 기록")
+	var keys := Summary.COLUMNS.map(func(c: Array) -> String: return c[0])
+	for key: String in ["unload_trips", "inside_per_box", "between_per_house", "train_per_trip"]:
+		assert_has(keys, key, "표 칸 " + key)
+
+
 ## 걷기 세 갈래·기타·위층 칸: 기록에 있으면 그대로, 없으면 「기록 없음」. 기타 = stop_s - walk_s - search_s.
 func test_walk_split_other_and_upper_columns() -> void:
 	var row := _row("houses_03", 1)

@@ -43,6 +43,17 @@ const COLUMNS := [
 	["upper_search_s", "위층 뒤지기 초", 1],
 	["upper_rooms_entered", "위층 방", 0],
 	["upper_boxes_opened", "위층 상자", 0],
+	["unload_trips", "하역 번", 0],
+	["inside_per_box", "③ 초/상자", 1],
+	["between_per_house", "② 초/집", 1],
+	["train_per_trip", "① 초/하역", 1],
+]
+## 나눈 값(코디 12, 11-08): 지도끼리 집·상자 수가 달라도 맞대게 판마다 나눈다. [칸, 분자, 분모].
+## 분모가 0이거나 둘 중 하나가 기록에 없으면 그 판은 「기록 없음」(평균에서 빠짐).
+const DERIVED := [
+	["inside_per_box", "inside_walk_s", "opened_boxes"],
+	["between_per_house", "between_walk_s", "entered_houses"],
+	["train_per_trip", "train_walk_s", "unload_trips"],
 ]
 ## 그림 칸: [값 칸, 판 제목]
 const METRICS := [
@@ -168,7 +179,7 @@ static func parse_record(text: String) -> Dictionary:
 	var row := {"place_id": String(place), "seed": int(seed_value)}
 	for column: Array in COLUMNS:
 		var key: String = column[0]
-		if key == RATIO_KEY or key == OTHER_KEY:
+		if key == RATIO_KEY or key == OTHER_KEY or DERIVED.any(func(d: Array) -> bool: return d[0] == key):
 			continue
 		if key == "late":
 			if data.get("late") is bool:
@@ -180,6 +191,9 @@ static func parse_record(text: String) -> Dictionary:
 		row[RATIO_KEY] = value
 	if row.has("stop_s") and row.has("walk_s") and row.has("search_s"):
 		row[OTHER_KEY] = float(row["stop_s"]) - float(row["walk_s"]) - float(row["search_s"])
+	for derived: Array in DERIVED:
+		if row.has(derived[1]) and row.has(derived[2]) and float(row[derived[2]]) > 0.0:
+			row[derived[0]] = float(row[derived[1]]) / float(row[derived[2]])
 	return {"row": row}
 
 
