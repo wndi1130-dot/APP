@@ -17,6 +17,8 @@ const TrainModels = preload("res://game/world/train_model_kit.gd")
 const GALLERY_SCENE := "res://fx/gallery.tscn"
 const TRAIN_SCENE := "res://game/train/train.tscn"
 
+## 넓은 마을 PC 시험판(결정 575): 지도 종류(FieldMaps.KINDS) 줄 밖의 한 단추. 고르면 place_kind가 이 id가 된다.
+const WIDE_PROTO: Array = ["_town_wide_proto", "넓은 마을(시험판)"]
 const CHOICES: Array = [
 	["raiders", "약탈자", [[true, "있음"], [false, "없음"]]],
 	["clock_speed", "시계", [[1.0, "보통"], [2.0, "2배 (짧은 판)"]]],
@@ -56,7 +58,7 @@ const CHOICES: Array = [
 	# Which map the stop is played on, for looking at one on the phone: a kind
 	# and its number. Left as it is, the stop is the one it always was. A
 	# number the kind has no map for is the usual stop too.
-	["place_kind", "시험: 지도 종류", [["", "지금 그대로"], ["mine", "탄광"], ["lodge", "산장"], ["sawmill", "목재소"], ["lake", "호수"], ["freight", "화물역"], ["houses", "주택가"], ["hospital", "병원"], ["factory", "공장"], ["church", "교회"], ["office", "관청"], ["summit", "고개"], ["bare_line", "빈 땅"], ["_town_wide_proto", "넓은 마을(시험판)"]]],
+	["place_kind", "시험: 지도 종류", [["", "지금 그대로"], ["mine", "탄광"], ["lodge", "산장"], ["sawmill", "목재소"], ["lake", "호수"], ["freight", "화물역"], ["houses", "주택가"], ["hospital", "병원"], ["factory", "공장"], ["church", "교회"], ["office", "관청"], ["summit", "고개"], ["bare_line", "빈 땅"]]],
 	["place_no", "시험: 지도 장", [[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"], [6, "6"], [7, "7"], [8, "8"], [9, "9"]]],
 	["mission", "이번 정차의 일", [["", "지금 원정"], ["survey", "관리소 조사 (작업조 없음)"], ["depot", "적재장 복구 (석탄 12)"]]],
 ]
@@ -200,29 +202,36 @@ func _show_menu() -> void:
 		l.custom_minimum_size = Vector2(200, 0)
 		h.add_child(l)
 		for opt in row[2]:
-			if row[0] == "place_kind" and opt[0] == "_town_wide_proto" and OS.has_feature("mobile"):
-				continue
 			var b := Button.new()
 			b.text = opt[1] + (" ●" if settings[row[0]] == opt[0] else "")
 			# A long row (the map kinds) keeps to the screen with narrower buttons.
 			b.custom_minimum_size = Vector2(150 if row[2].size() <= 8 else 92, 50)
 			b.focus_mode = Control.FOCUS_NONE
 			b.pressed.connect(_pick.bind(row[0], opt[0]))
-			if row[0] == "place_kind" and opt[0] == "_town_wide_proto":
-				# 긴 시험판 이름이 기존 지도 줄 밖으로 밀리지 않게 한 줄을 쓴다.
-				var wide_row := HBoxContainer.new()
-				var wide_label := Label.new()
-				wide_label.text = "시험: 넓은 지도"
-				wide_label.custom_minimum_size = Vector2(200, 0)
-				wide_row.add_child(wide_label)
-				wide_row.add_child(b)
-				rows.add_child(wide_row)
-			else:
-				h.add_child(b)
+			h.add_child(b)
 		rows.add_child(h)
+		if row[0] == "place_kind" and not OS.has_feature("mobile"):
+			rows.add_child(_wide_proto_row())
 	if menu_scroll > 0:
 		scroll.set_deferred("scroll_vertical", menu_scroll)
 	scroll.get_v_scroll_bar().value_changed.connect(func(x: float) -> void: menu_scroll = int(x))
+
+
+## 시험판 단추 줄: 긴 이름이 지도 종류 줄 밖으로 밀리지 않게 따로 한 줄(PC만, _show_menu가 부른다).
+func _wide_proto_row() -> HBoxContainer:
+	var wide_row := HBoxContainer.new()
+	wide_row.add_theme_constant_override("separation", 8)
+	var wide_label := Label.new()
+	wide_label.text = "시험: 넓은 지도"
+	wide_label.custom_minimum_size = Vector2(200, 0)
+	wide_row.add_child(wide_label)
+	var b := Button.new()
+	b.text = String(WIDE_PROTO[1]) + (" ●" if settings.get("place_kind") == WIDE_PROTO[0] else "")
+	b.custom_minimum_size = Vector2(150, 50)
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(_pick.bind("place_kind", WIDE_PROTO[0]))
+	wide_row.add_child(b)
+	return wide_row
 
 
 ## Two process_frame waits cross a frame-end deletion flush even when restart
@@ -316,6 +325,9 @@ func _start(resume: Dictionary = {}) -> void:
 	# The one save slot: written when the app is pushed away and when the stop ends.
 	opts["field_save"] = true
 	opts["field_save_path"] = field_save_path
+	opts["driver"] = String(opts.get("driver", "human"))
+	if bool(opts.get("playtest_record", false)):
+		opts["field_save"] = false
 	if resume.is_empty() and settings.get("place_kind") == "_town_wide_proto" and not OS.has_feature("mobile"):
 		field.map_script = preload("res://game/world/maps/_town_wide_proto.gd")
 		# 시험판은 기존 정차 저장을 덮지 않는 별도 한 판이다.

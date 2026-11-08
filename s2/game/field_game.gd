@@ -245,6 +245,21 @@ var ledger := NoiseLedger.new()
 var director: HordeDirector
 var receipt: Receipt
 var wide_record = preload("res://game/sim/wide_proto_record.gd").new()
+
+
+## 시험 전용: 정상 spawn의 반환 계약/난수 소비는 유지하되 세계에 등록하지 않는다.
+class NoPlaytestDead:
+	extends Zombies
+	func spawn(kind: String, at: Vector3, options: Dictionary = {}) -> Dictionary:
+		var body: Dictionary = super.spawn(kind, at, options)
+		list.erase(body)
+		return body
+
+
+static func make_playtest_zombies(options: Dictionary) -> Zombies:
+	return NoPlaytestDead.new() if bool(options.get("playtest_no_dead", false)) else Zombies.new()
+
+
 var telemetry: Telemetry
 var lines := AllyLines.new()
 var combat: Combat
@@ -515,7 +530,7 @@ func _ready() -> void:
 	# 넘겨받은 옛 자료도 모든 확장 뒤의 격자에서 출구를 확정한다.
 	MapRing.finish_flee_exit(stop_map)
 	_take_map(stop_map)
-	wide_record.start(data)
+	wide_record.start(data, opts, rng.seed)
 	set_stop_form(StopForm.resolve(opts, String(data["place_kind"])))
 	# What the stop's place on the route forbids, whatever map came to it (route_stops.gd:
 	# no fire at the first leg's fifth stop), before anything is put on the map.
@@ -632,7 +647,7 @@ func _ready() -> void:
 		var shade := WoodsShade.new()
 		add_child(shade)
 		shade.setup(data["side_path"])
-	zombies = Zombies.new()
+	zombies = make_playtest_zombies(opts)
 	add_child(zombies)
 	# The stand-in bodies, baked off the main thread when handed over (stop_loader.gd).
 	zombies.setup(self, opts["vat"] if opts.get("vat") is Dictionary else VatBaker.build(int(opts.get("vertices", 1500))))
@@ -2157,6 +2172,7 @@ func _step(delta: float) -> void:
 	holdout.watch(delta)
 	holdout.den_watch()
 	wide_record.observe(self)
+	wide_record.event({"kind": "tick", "elapsed": clock.elapsed})
 	_check_end()
 	var keep: Array = []
 	for s in sounds:
@@ -2281,6 +2297,8 @@ func _update_person(p: Person, delta: float) -> void:
 		var rate := 1.0 if p.action == "climb" else float(p.mults()["swap" if p.action == "swap" else "hands"])
 		if p.action == "search":
 			actions.search_noise(p, delta)
+			if p == player and rate > 0.0:
+				wide_record.event({"kind": "time", "search_s": minf(delta, maxf(0.0, p.action_t) / rate) * clock.speed, "level": level_of(p.position)})
 		p.action_t -= delta * rate
 		if p.action_t <= 0.0:
 			actions.complete_work(p)
@@ -2313,10 +2331,13 @@ func _walk_with_door(p: Person, delta: float) -> void:
 				# A new door work can start in the movement below, at this span's start.
 				span = minf(span, actions.DOOR_TIME / rate)
 		if span > 0.0:
+			var previous_position: Vector3 = p.position
 			if p.stick != Vector2.ZERO or p.drive_speed > 0.0:
 				_drive(p, span)
 			else:
 				_move_person(p, span)
+			if p == player and p.position.distance_squared_to(previous_position) > 0.00000001:
+				wide_record.event({"kind": "time", "walk_s": span * clock.speed})
 		# Cover idle slices too. The footsteps already contributed moving slices;
 		# this cumulative-time tail only supplies any as-yet unsampled time.
 		_update_ground_gait(p, delta - left + span)
@@ -3922,6 +3943,7 @@ func finish(reason: String) -> void:
 	telemetry.end(reason, now)
 	wide_record.observe(self)
 	if not wide_record.state.is_empty():
+		wide_record.event({"kind": "end", "elapsed": clock.elapsed, "late": not boarded.has(player)})
 		receipt.place_note("wideProto", wide_record.summary(wide_record.state))
 		var record_error: Error = wide_record.close()
 		if record_error != OK:

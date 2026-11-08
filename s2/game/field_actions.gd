@@ -1115,7 +1115,7 @@ func _searched(p, id: String) -> void:
 	if c.is_empty() or c["searched"]:
 		return
 	c["searched"] = true
-	game.wide_record.event({"kind": "search", "id": id})
+	game.wide_record.event({"kind": "search", "id": id, "level": int(c.get("level", 0))})
 	c["busy"] = false
 	game.view.update_container(id)
 	game.mission_play.searched(id)

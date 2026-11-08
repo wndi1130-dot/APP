@@ -1,6 +1,6 @@
 extends SceneTree
 ## 리드의 창 실행 전용. 게임 규칙/기록기 상태를 쓰지 않고 정상 행동과 결과를 맞댄다.
-const Boot = preload("res://game/boot.gd")
+const Drive = preload("res://tools/_wide_proto_drive.gd")
 const Grid = preload("res://game/world/field_grid.gd")
 const SearchRules = preload("res://game/sim/search_rules.gd")
 const Wear = preload("res://game/sim/wear.gd")
@@ -8,18 +8,6 @@ const SLOT_NAMES := ["field_save.json", "s1a_game_v2.json", "slice_save.json"]
 const COUNT_KEYS := ["entered_building_ids", "entered_houses", "opened_boxes", "unload_trips", "unloaded_items"]
 const BUILD_SECONDS := 180
 const SEED := "575"
-
-
-class SmokeBoot:
-	extends Boot
-
-	func _ready() -> void:
-		# 저장 자동 재개만 생략한다. 메뉴 기본값을 준비한 뒤 원래 _start를 그대로 호출한다.
-		theme = UiTheme.make(24)
-		for row in CHOICES:
-			settings[row[0]] = row[2][0][0]
-		settings["fps_cap"] = default_fps_cap()
-		_cap_fps()
 
 
 var boot: Node
@@ -37,9 +25,6 @@ var items_unloaded := 0
 var result: Dictionary = {}
 var search_picture := false
 var end_picture := false
-var old_seed := ""
-var had_seed := false
-var seed_changed := false
 var guard := Mutex.new()
 var watchdog := Thread.new()
 var deadline_ms: int = 0
@@ -83,14 +68,7 @@ func _run() -> void:
 	if err != OK:
 		_fail("제한시간 감시 시작 실패: " + error_string(err))
 		return
-	had_seed = OS.has_environment("S2_SEED")
-	old_seed = OS.get_environment("S2_SEED")
-	OS.set_environment("S2_SEED", SEED)
-	seed_changed = true
-	boot = SmokeBoot.new()
-	root.add_child(boot)
-	boot.settings["place_kind"] = "_town_wide_proto"
-	boot._start()
+	boot = Drive.open(self, "_town_wide_proto", int(SEED))
 	field = boot.field
 	if Time.get_ticks_msec() >= deadline_ms:
 		_fail("지도 짓기: 180초 초과")
@@ -102,7 +80,6 @@ func _run() -> void:
 	deadline_ms = Time.get_ticks_msec() + 420000
 	deadline_phase = "정차 진행"
 	guard.unlock()
-	_restore_seed()
 	if field.data.get("place_id") != "_town_wide_proto" or bool(field.opts.get("field_save", true)):
 		_fail("메뉴 시험판 진입 또는 저장 격리 옵션이 다릅니다")
 		return
@@ -174,7 +151,7 @@ func _visit(target: Dictionary, first: bool) -> bool:
 	if field.grid_at(player.position).building_at(Grid.cell_of(player.position)) != int(target["building"]):
 		_fail("상자 앞 칸이 고른 집 안이 아닙니다")
 		return false
-	field.actions.search(player, id)
+	Drive.search(field, id)
 	if player.action != "search":
 		_fail("수색을 시작하지 못했습니다: " + id)
 		return false
@@ -194,7 +171,7 @@ func _visit(target: Dictionary, first: bool) -> bool:
 		if item is String and not Wear.is_garment(item):
 			takeable = true
 	if not box.get("items", []).is_empty():
-		field.actions.take_all(player, id)
+		Drive.take_all(field, id)
 		if not await _wait_until(func() -> bool: return player.action == "" and not field.actions.take_queue.has(player.get_instance_id()), 120, "물건 담기 " + id):
 			return false
 	if takeable and box.get("items", []).size() >= box_count:
@@ -232,7 +209,7 @@ func _unload() -> bool:
 	if not await _wait_until(func() -> bool: return Time.get_ticks_msec() >= settle, 5, "하역 자리"):
 		return false
 	var before: Dictionary = field.player.items.duplicate(true)
-	var moved: bool = field.actions.load_train(field.player)
+	var moved: bool = Drive.load_train(field)
 	# 실제 소지품 감소에서 독립 집계한다. unloaded/telemetry/recorder 카운터는 기대값으로 읽지 않는다.
 	var removed := 0
 	for id in before:
@@ -285,31 +262,13 @@ func _candidates() -> Array:
 
 
 func _box_front(box: Dictionary):
-	var level := int(box.get("level", 0))
-	if not field.levels.has(level):
-		return null
-	var grid: Grid = field.levels[level]
-	var at: Vector2i = box["cell"]
-	for step in [Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP]:
-		var c: Vector2i = at + step
-		if grid.solid_at(c) == Grid.Solid.NONE and grid.people_can_walk(c) and grid.building_at(c) == int(box.get("building", -1)) and grid.body_line_clear(c, at):
-			return c
-	return null
+	var at = Drive.box_front(field, box)
+	return Grid.cell_of(at) if at is Vector3 else null
 
 
 func _unload_cell():
-	var best = null
-	var distance := INF
-	var station := Vector2(field.data["anchors"]["horde_home"])
-	for rect: Rect2i in field.data["unloading"]:
-		for y in range(rect.position.y, rect.end.y):
-			for x in range(rect.position.x, rect.end.x):
-				var c := Vector2i(x, y)
-				var d := station.distance_squared_to(Vector2(c))
-				if d < distance and field.grid.building_at(c) < 0 and field.grid.people_can_walk(c) and field.FieldMaps.by_train(field.data, c):
-					best = c
-					distance = d
-	return best
+	var at = Drive.train_place(field)
+	return Grid.cell_of(at) if at is Vector3 else null
 
 
 ## 순수 선택: 건물 중심의 역까지 거리, 건물 번호, 상자 이름 순으로 고정한다.
@@ -461,7 +420,6 @@ func _end(ok: bool) -> void:
 	guard.unlock()
 	if watchdog.is_started():
 		watchdog.wait_to_finish()
-	_restore_seed()
 	var after_slots := slot_snapshot()
 	var saves_ok := not before_slots.has("error") and not after_slots.has("error") and before_slots == after_slots
 	print("SMOKE save_files_after=", JSON.stringify(after_slots))
@@ -480,16 +438,6 @@ func _end(ok: bool) -> void:
 	ok = ok and saves_ok and opened.size() == 3 and trips >= 1 and items_unloaded > 0 and result.get("reason") == "departed"
 	print("WIDE_SMOKE_DONE ok=", int(ok))
 	quit(0 if ok else 1)
-
-
-func _restore_seed() -> void:
-	if not seed_changed:
-		return
-	if had_seed:
-		OS.set_environment("S2_SEED", old_seed)
-	else:
-		OS.unset_environment("S2_SEED")
-	seed_changed = false
 
 
 ## 동기 지도 짓기가 메인 루프를 막아도 실제 벽시계 제한시간은 지킨다.
@@ -522,4 +470,3 @@ func _finalize() -> void:
 	guard.unlock()
 	if watchdog.is_started():
 		watchdog.wait_to_finish()
-	_restore_seed()
