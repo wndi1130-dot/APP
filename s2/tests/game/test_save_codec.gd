@@ -230,7 +230,7 @@ func test_fail_each_decode_entrance_refuses_a_bad_int_tag() -> void:
 	_write_text(SLICE_AT, _with(slice_text, "seg", _tag("int", "x")))
 	assert_eq(SliceSave._parse(SLICE_AT), {}, "slice: seg as x")
 	var board: Array = _train_board()
-	assert_true(SliceSave.write_train(board[0], TRAIN_AT))
+	assert_true(SliceSave.write_train(board[0], board[1], TRAIN_AT))
 	assert_not_null(TrainSave.load_slot(board[1], TRAIN_AT, TRAIN_AT + ".broken")["g"], "the train slot as written loads")
 	_write_text(TRAIN_AT, _with(FileAccess.get_file_as_string(TRAIN_AT), "seg", _tag("int", "x")))
 	assert_null(TrainSave.load_slot(board[1], TRAIN_AT, TRAIN_AT + ".broken")["g"], "train: seg as x")
@@ -268,7 +268,7 @@ func test_fail_the_slice_slot_reads_its_backup_over_a_bad_int_tag() -> void:
 
 func test_fail_the_train_slot_reads_its_backup_over_a_bad_int_tag() -> void:
 	var board: Array = _train_board()
-	assert_true(SliceSave.write_train(board[0], TRAIN_AT))
+	assert_true(SliceSave.write_train(board[0], board[1], TRAIN_AT))
 	var good_text: String = FileAccess.get_file_as_string(TRAIN_AT)
 	_write_text(TRAIN_AT + ".bak", good_text)
 	_write_text(TRAIN_AT, _with(good_text, "seg", _tag("int", "x")))
@@ -300,11 +300,11 @@ func test_fail_a_slice_write_keeps_a_good_backup_over_a_previous_slot_with_a_bad
 
 func test_fail_a_train_write_keeps_a_good_backup_over_a_previous_slot_with_a_bad_int_tag() -> void:
 	var board: Array = _train_board()
-	assert_true(SliceSave.write_train(board[0], TRAIN_AT))
+	assert_true(SliceSave.write_train(board[0], board[1], TRAIN_AT))
 	var backup_text: String = FileAccess.get_file_as_string(TRAIN_AT)
 	_write_text(TRAIN_AT + ".bak", backup_text)
 	_write_text(TRAIN_AT, _with(backup_text, "seg", _tag("int", "x")))
-	assert_true(SliceSave.write_train(board[0], TRAIN_AT))
+	assert_true(SliceSave.write_train(board[0], board[1], TRAIN_AT))
 	assert_eq(FileAccess.get_file_as_string(TRAIN_AT + ".bak"), backup_text, "the good backup is kept")
 	assert_true(FileAccess.file_exists(TRAIN_AT + ".broken"), "the bad slot is set aside")
 
@@ -425,7 +425,7 @@ func test_keep_the_three_slots_as_written_still_read() -> void:
 	assert_eq(SliceSave.read(SLICE_AT).get("contract"), {"note": "main"})
 	var board: Array = _train_board()
 	var written: Dictionary = {}
-	assert_true(SliceSave.write_train(board[0], TRAIN_AT, written))
+	assert_true(SliceSave.write_train(board[0], board[1], TRAIN_AT, written))
 	var source: Dictionary = {}
 	assert_false(SliceSave._train(TRAIN_AT, board[1], source).is_empty())
 	assert_eq(source.get("train_sha"), written.get("train_sha"))

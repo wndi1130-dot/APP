@@ -103,7 +103,7 @@ class CampaignProbe extends SliceFlow:
 
 	func _save_slice() -> bool:
 		if cut_before_meta and bool(opts.get("save", false)) and step >= 0:
-			return SliceSave.write_train(train_g, String(opts["train_save_path"]))
+			return SliceSave.write_train(train_g, train_t, String(opts["train_save_path"]))
 		return super._save_slice()
 
 	func _start_field() -> void:
@@ -128,9 +128,14 @@ class CampaignProbe extends SliceFlow:
 
 class BootProbe extends Boot:
 	var opened: Node = null
+	## false keeps a menu-opened flow out of the tree: a new start would run its intro and write the test slots.
+	var mount: bool = true
 
-	func _start_slice(resume: Dictionary = {}) -> void:
-		opened = _make_slice(resume)
+	# Boot's own _start_slice / _start_campaign run; only the scene switch is caught here.
+	func _open_flow(flow: Node) -> void:
+		opened = flow
+		if not mount:
+			return
 		opened.opts["cinema"] = false
 		opened.opts["map_threads"] = false
 		add_child(opened)
@@ -790,7 +795,7 @@ func test_campaign_save_identity_and_shape() -> void:
 		assert_ne(RouteState.problem(bad), "")
 		assert_not_null(TrainSave.shape_problem(bad, board_tables))
 		SliceSave.clear(TRAIN)
-		assert_true(SliceSave.write_train(bad, TRAIN))
+		_raw(TRAIN, SliceSave._text(TrainSave.slot_board(bad)))
 		assert_eq(_pick(), {}, "invalid route is never adopted")
 	var receipt_id: String = String(returned_receipt["receiptId"])
 	var identity_only: Dictionary = {"receiptId": receipt_id, "departureId": returned_receipt["departureId"],
@@ -801,7 +806,7 @@ func test_campaign_save_identity_and_shape() -> void:
 	assert_ne(RouteState.problem(bad_fingerprint, board_tables), "")
 	assert_not_null(TrainSave.shape_problem(bad_fingerprint, board_tables))
 	SliceSave.clear(TRAIN)
-	assert_true(SliceSave.write_train(bad_fingerprint, TRAIN))
+	_raw(TRAIN, SliceSave._text(TrainSave.slot_board(bad_fingerprint)))
 	assert_eq(_pick(), {}, "an identity without a receipt body is never adopted")
 	var bad_match: Dictionary = returned.duplicate(true)
 	bad_match["campaign"]["visit"]["contract"]["roster"][0]["id"] = "absent_from_receipt"
@@ -810,7 +815,7 @@ func test_campaign_save_identity_and_shape() -> void:
 	assert_ne(RouteState.problem(bad_match, board_tables), "")
 	assert_not_null(TrainSave.shape_problem(bad_match, board_tables))
 	SliceSave.clear(TRAIN)
-	assert_true(SliceSave.write_train(bad_match, TRAIN))
+	_raw(TRAIN, SliceSave._text(TrainSave.slot_board(bad_match)))
 	assert_eq(_pick(), {}, "a valid receipt must match its saved contract")
 	var wrong_comm: Dictionary = good["campaign"]["visit"]["contract"]["roster"][0].duplicate(true)
 	wrong_comm["comm"] = "unknown"
@@ -821,7 +826,7 @@ func test_campaign_save_identity_and_shape() -> void:
 		assert_ne(RouteState.problem(bad, board_tables), "")
 		assert_not_null(TrainSave.shape_problem(bad, board_tables))
 		SliceSave.clear(TRAIN)
-		assert_true(SliceSave.write_train(bad, TRAIN))
+		_raw(TRAIN, SliceSave._text(TrainSave.slot_board(bad)))
 		assert_eq(_pick(), {}, "an invalid departure is never adopted")
 		bad_contracts += 1
 	assert_eq(bad_contracts, 2)
@@ -997,8 +1002,10 @@ func test_boot_keeps_slice_button_and_resumes_campaign_mode() -> void:
 	boot.slice_save_path = SLICE
 	boot.train_save_path = TRAIN
 	boot.field_save_path = FIELD
+	boot.mount = false
 	roots.append(boot)
 	add_child(boot)
+	assert_null(boot.opened, "no save: the menu waits for a choice")
 	var slice_button: Button = boot.find_child("SliceButton", true, false) as Button
 	var campaign_button: Button = boot.find_child("CampaignButton", true, false) as Button
 	assert_not_null(slice_button)
@@ -1006,7 +1013,23 @@ func test_boot_keeps_slice_button_and_resumes_campaign_mode() -> void:
 	if slice_button != null and campaign_button != null:
 		assert_eq(slice_button.text, "슬라이스 흐름(시험)")
 		assert_eq(campaign_button.text, "캠페인(두 정차 시험)")
-		assert_true(campaign_button.pressed.is_connected(Callable(boot, "_start_campaign")))
+		# What a press does, not which method the button is wired to: the campaign button opens a new campaign flow.
+		campaign_button.pressed.emit()
+		var campaign: Node = boot.opened
+		assert_not_null(campaign, "the campaign button opens a flow")
+		if campaign != null:
+			roots.append(campaign)
+			assert_eq(campaign.opts.get("mode"), "campaign")
+			assert_eq(campaign.opts.get("resume"), {}, "a new campaign, not a resume")
+		boot.opened = null
+		slice_button.pressed.emit()
+		var slice: Node = boot.opened
+		assert_not_null(slice, "the slice button opens a flow")
+		if slice != null:
+			roots.append(slice)
+			assert_ne(slice.opts.get("mode"), "campaign", "the slice button does not start a campaign")
+		for path: String in [SLICE, TRAIN, FIELD]:
+			assert_false(FileAccess.file_exists(path), "a new start from clean slots writes nothing before its flow runs: %s" % path)
 	_drop(boot)
 	var flow: CampaignProbe = _flow()
 	_to_second(flow)

@@ -295,7 +295,7 @@ func _train_round_trip(at: String) -> void:
 	var flow = _flow({"skip_field": at != "field"})
 	flow.go(flow._index_of(at))
 	assert_null(TrainSave.shape_problem(flow.train_g, flow.train_t), at + " has the S1 shape")
-	assert_true(SliceSave.write_train(flow.train_g, ROUND_TRIP))
+	assert_true(SliceSave.write_train(flow.train_g, flow.train_t, ROUND_TRIP))
 	var loaded: Dictionary = SliceSave._train(ROUND_TRIP, flow.train_t)
 	assert_false(loaded.is_empty(), at + " reads back through the S1 shape check")
 	assert_eq(_version_gap(flow.train_g, loaded), "", at + " slot version")
@@ -311,7 +311,7 @@ func test_the_train_slot_keeps_key_order_for_a_tie_of_repealed_laws() -> void:
 	tie["repealedAt"] = {"heat_quota": int(tie["seg"]), "child_labor": int(tie["seg"])}
 	for law: String in tie["repealedAt"]:
 		(tie["passed"] as Dictionary).erase(law)
-	assert_true(SliceSave.write_train(tie, ROUND_TRIP))
+	assert_true(SliceSave.write_train(tie, flow.train_t, ROUND_TRIP))
 	var loaded: Dictionary = SliceSave._train(ROUND_TRIP, flow.train_t)
 	assert_false(loaded.is_empty(), "the tie reads back through the S1 shape check")
 	if loaded.is_empty():
@@ -342,7 +342,7 @@ func test_train_slot_round_trip_with_late_papers_queues_and_cooldowns() -> void:
 	g["comms"]["tail"]["demandCool"] = 3
 	g["comms"]["guard"]["favorCool"] = 0
 	assert_null(TrainSave.shape_problem(g, flow.train_t), "the hand-made board has the S1 shape")
-	assert_true(SliceSave.write_train(g, ROUND_TRIP))
+	assert_true(SliceSave.write_train(g, flow.train_t, ROUND_TRIP))
 	var loaded: Dictionary = SliceSave._train(ROUND_TRIP, flow.train_t)
 	assert_false(loaded.is_empty(), "it reads back through the S1 shape check")
 	assert_eq(_version_gap(g, loaded), "", "slot version")
@@ -1151,7 +1151,7 @@ func test_a_field_from_an_old_run_is_not_resumed_with_the_same_departure_id() ->
 func test_train_slot_round_trip_through_the_s1_loaders() -> void:
 	var flow = _flow()
 	flow.go(flow._index_of("stop_pick"))
-	assert_true(SliceSave.write_train(flow.train_g, ROUND_TRIP))
+	assert_true(SliceSave.write_train(flow.train_g, flow.train_t, ROUND_TRIP))
 	var loaded: Dictionary = TrainSave.load_slot(flow.train_t, ROUND_TRIP, BROKEN)
 	assert_null(loaded["why"])
 	assert_not_null(loaded["g"])

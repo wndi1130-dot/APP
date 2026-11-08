@@ -15,6 +15,9 @@ const PropModels = preload("res://game/world/prop_models.gd")
 const UiFonts = preload("res://game/ui/ui_fonts.gd")
 const TrainModels = preload("res://game/world/train_model_kit.gd")
 ## Shader gallery (fx library), opened from the menu for a look on the phone.
+## What the menu says when a blocked train slot could not be moved aside (_on_new_start).
+const RETIRE_NOTE_NONE_MOVED := "저장을 옮기지 못해 새로 시작할 수 없어요. 저장 파일은 그대로예요."
+const RETIRE_NOTE_SOME_MOVED := "저장은 모두 남겨 두었지만 일부 파일을 옮기지 못해 새로 시작하지 못했어요."
 const GALLERY_SCENE := "res://fx/gallery.tscn"
 const TRAIN_SCENE := "res://game/train/train.tscn"
 
@@ -154,7 +157,7 @@ func _show_menu() -> void:
 	var start := Button.new()
 	start.text = "내린다"
 	start.custom_minimum_size = Vector2(240, 64)
-	start.pressed.connect(_start)
+	start.pressed.connect(_on_new_start.bind("field"))
 	go.add_child(start)
 	var perf := Button.new()
 	perf.text = "성능 시험 (이전 판)"
@@ -178,13 +181,13 @@ func _show_menu() -> void:
 	slice.name = "SliceButton"
 	slice.text = "슬라이스 흐름(시험)"
 	slice.custom_minimum_size = Vector2(240, 64)
-	slice.pressed.connect(_start_slice)
+	slice.pressed.connect(_on_new_start.bind("slice"))
 	go.add_child(slice)
 	var campaign: Button = Button.new()
 	campaign.name = "CampaignButton"
 	campaign.text = "캠페인(두 정차 시험)"
 	campaign.custom_minimum_size = Vector2(240, 64)
-	campaign.pressed.connect(_start_campaign)
+	campaign.pressed.connect(_on_new_start.bind("campaign"))
 	go.add_child(campaign)
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(1000, 500)
@@ -258,6 +261,34 @@ static func default_fps_cap(mobile: bool = OS.has_feature("mobile")) -> int:
 	return 30 if mobile else 60
 
 
+## Only an explicit menu choice may retire a blocked train slot.
+func _on_new_start(kind: String) -> void:
+	var board: Array = SliceFlow.start_board()
+	var t: Dictionary = board[1]
+	var choice: Dictionary = SliceSave.boot_choice(slice_save_path, train_save_path, t, field_save_path)
+	if choice["kind"] == "blocked":
+		var retired: Dictionary = SliceSave.retire_blocked_train(train_save_path, t)
+		if not bool(retired["ok"]):
+			# A later move can fail after an earlier one landed: then a file has a new name, though nothing was lost.
+			save_note = RETIRE_NOTE_NONE_MOVED if (retired["moved"] as Array).is_empty() else RETIRE_NOTE_SOME_MOVED
+			push_warning("train save retirement failed: %s" % String(retired["failed"]))
+			if menu != null:
+				var old_layer := menu.get_parent()
+				remove_child(old_layer)
+				old_layer.queue_free()
+				menu = null
+			_show_menu()
+			return
+	save_note = ""
+	match kind:
+		"field":
+			_start()
+		"slice":
+			_start_slice()
+		"campaign":
+			_start_campaign()
+
+
 func _make_slice(resume: Dictionary = {}) -> Node:
 	var flow = SliceFlow.new()
 	var slice_resume: Dictionary = resume.duplicate()
@@ -277,12 +308,17 @@ func _make_slice(resume: Dictionary = {}) -> Node:
 func _start_campaign() -> void:
 	var flow: Node = _make_slice()
 	flow.opts["mode"] = "campaign"
-	get_tree().change_scene_to_node.call_deferred(flow)
+	_open_flow(flow)
 
 
 func _start_slice(resume: Dictionary = {}) -> void:
+	_open_flow(_make_slice(resume))
+
+
+## The one step that leaves Boot for a slice or campaign flow; tests replace only this step.
+func _open_flow(flow: Node) -> void:
 	# Boot can be in _ready; switch only after the tree has finished adding it.
-	get_tree().change_scene_to_node.call_deferred(_make_slice(resume))
+	get_tree().change_scene_to_node.call_deferred(flow)
 
 
 ## `resume` is the start options of a stop coming back (FieldSave.pick_start_with); none starts a new one.
