@@ -323,7 +323,14 @@ func test_person_shares_one_preparation_value_with_body_and_fatigue() -> void:
 	assert_eq(full["cold_severity"], 0.0)
 	assert_eq(p.body.cold_level, 3)
 	assert_eq(p.mults()["move"], 1.0)
+	# Strip everything but the shoes: bare feet carry their own walking penalty
+	# (body_state BAREFOOT_MOVE), which is not the 581 cold multiplier under test.
+	var shoes_key: String = Wear.holder_slot(p, "shoes")
+	assert_ne(shoes_key, "", "기본 차림에 신발이 있다")
+	var shoes: Dictionary = p.worn[shoes_key]
 	p.worn.clear()
+	p.worn[shoes_key] = shoes
+	assert_false(Wear.barefoot(p))
 	p.call("refresh_cold", -20.0, 0.0)
 	var bare: Dictionary = p.call("fatigue_context")
 	assert_eq(bare["cold_severity"], 1.0)
