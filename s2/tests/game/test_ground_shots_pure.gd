@@ -87,3 +87,13 @@ func test_rows_must_add_what_they_draw_alone() -> void:
 	assert_false(pushed_off["ok"], "the second drawn in place of the first: same total, still caught")
 	assert_true(Shots.row_counts_consistent([{}], [{0: Vector2i.ZERO}])["ok"], "an absent level counts as zero")
 	assert_false(Shots.row_counts_consistent(alone, [{0: Vector2i(36, 6)}])["ok"], "a missing row")
+
+func test_floor_streams_keep_what_is_appended() -> void:
+	# A packed array read out of a Dictionary is a copy: chunks are gathered per floor through _append_stream.
+	var streams: Dictionary = {"body": PackedVector3Array(), "rim": PackedVector3Array()}
+	Shots._append_stream(streams, "body", PackedVector3Array([Vector3.ONE, Vector3.ZERO]))
+	Shots._append_stream(streams, "body", PackedVector3Array([Vector3.UP]))
+	Shots._append_stream(streams, "rim", PackedVector3Array())
+	assert_eq((streams["body"] as PackedVector3Array).size(), 3, "both chunks kept, in order")
+	assert_eq((streams["body"] as PackedVector3Array)[2], Vector3.UP)
+	assert_eq((streams["rim"] as PackedVector3Array).size(), 0)

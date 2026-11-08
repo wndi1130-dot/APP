@@ -41,7 +41,9 @@ const CONTACT_SHADER = preload("res://fx/shaders/contact_shade.gdshader")
 const BuildingView = preload("res://game/world/building_view.gd")
 const BuildPace = preload("res://game/world/build_pace.gd")
 const GroundLook = preload("res://game/world/ground_look.gd")
+const GroundLayout = preload("res://game/world/ground_layout.gd")
 const GroundModels = preload("res://game/world/ground_models.gd")
+const GROUND_CHUNK: int = 16
 const StopGround = preload("res://game/world/stop_ground.gd")
 ## Unlit car windows: dark glass. Lit ones take FxState.LAMP.
 const WINDOW_DARK := Color(0.16, 0.16, 0.17)
@@ -105,7 +107,10 @@ var container_nodes: Dictionary = {} # id -> Node3D, only containers with a Prop
 var container_chunks: Dictionary = {} # Vector3i(tile x, tile y, level) -> {node, ids}
 var _container_chunk: Dictionary = {} # id -> chunk key
 var _container_batching: bool = false
-var ground_nodes: Dictionary = {}       # level -> MeshInstance3D (what lies on the ground, ground_look.gd; its rims a child "Rim")
+var ground_chunk_nodes: Dictionary = {}  # Vector3i(chunk x, chunk y, level) -> body, with a child "Rim"
+var ground_rebuild: Dictionary = {"chunks": 0, "searched": 0, "widened": 0}
+var _ground_layout: GroundLayout = GroundLayout.new()
+var _ground_chunk_states: Dictionary = {}  # chunk key -> its ordered drawing values, as last built
 var sled_mesh: MeshInstance3D
 var _sled_sig: int = 0
 var _ground_sig: int = 0
@@ -918,6 +923,14 @@ var _ground_cells: Dictionary = {}  # floor -> queried cell -> blocked
 var _ground_grids: Dictionary = {}
 var _ground_revisions: Dictionary = {}
 var _ground_recording: bool = false
+## Floor-0 drawn cell -> the open-sky alpha baked into its rim, and the grid it
+## was read from: a swapped map or a new roof can change it with no wall moved.
+var _ground_skies: Dictionary = {}
+var _ground_sky_grid: FieldGrid = null
+var _ground_sky_revision: int = -1
+## GroundModels.generation when the meshes were last made: a template replaced
+## under the same name and size changes a body with no list or wall changed.
+var _ground_models_generation: int = -1
 
 
 static func _ground_signature(items: Array, roots: Dictionary) -> int:
@@ -932,13 +945,12 @@ static func _ground_signature(items: Array, roots: Dictionary) -> int:
 var _ground_rim_material: ShaderMaterial
 
 
-## What lies on the ground (game.ground_items, shapes from ground_look.gd): one
-## mesh a level, made again only when the list or the floors have changed; under
-## it the things' dark rims (ground_look.rim), a child mesh drawn with
-## ground_rim.gdshader, each as dark as its width (ground_look.rim_strength).
+## One body and one rim mesh per 16-cell chunk; rebuild only changed chunks.
+## Each whole footprint and rim belong to the chunk containing its centre.
 func update_ground(items: Array) -> void:
 	var sig: int = _ground_signature(items, level_roots)
-	if not level_roots.is_empty() and sig == _ground_sig and sig == _drawn_ground_sig:
+	if not level_roots.is_empty() and sig == _ground_sig and sig == _drawn_ground_sig \
+			and GroundModels.generation == _ground_models_generation:
 		var changed := false
 		for lv: int in _ground_cells:
 			var floor_grid: FieldGrid = levels.get(lv, grid if lv == 0 else null)
@@ -954,6 +966,15 @@ func update_ground(items: Array) -> void:
 				break
 			_ground_grids[lv] = floor_grid
 			_ground_revisions[lv] = revision
+		var sky_revision: int = grid.revision if grid != null else -1
+		if not changed and (grid != _ground_sky_grid or sky_revision != _ground_sky_revision):
+			for cell: Vector2i in _ground_skies:
+				if _ground_sky(cell) != float(_ground_skies[cell]):
+					changed = true
+					break
+			if not changed:
+				_ground_sky_grid = grid
+				_ground_sky_revision = sky_revision
 		if not changed:
 			return
 	_ground_sig = sig
@@ -961,54 +982,77 @@ func update_ground(items: Array) -> void:
 	_ground_cells.clear()
 	_ground_grids.clear()
 	_ground_revisions.clear()
-	# A removed root may leave a live mesh or a freed cache entry.
-	for lv in ground_nodes.keys():
-		if not is_instance_valid(ground_nodes[lv]):
-			ground_nodes.erase(lv)
-			continue
-		ground_nodes[lv].mesh = null
-		(ground_nodes[lv].get_node("Rim") as MeshInstance3D).mesh = null
+	_ground_skies.clear()
+	_ground_sky_grid = grid
+	_ground_sky_revision = grid.revision if grid != null else -1
+	if GroundModels.generation != _ground_models_generation:
+		# A template may have changed under a name: make every chunk again.
+		_ground_chunk_states.clear()
 	if level_roots.is_empty():
+		var removed: int = ground_chunk_nodes.size()
+		for key: Vector3i in ground_chunk_nodes.keys():
+			_remove_ground_chunk(key)
+		ground_rebuild = {"chunks": removed, "searched": 0, "widened": 0}
 		_drawn_ground_sig = -1
 		_ground_sig = -1
 		return
-	var tools: Dictionary = {}
-	var rims: Dictionary = {}
+	var chunks: Dictionary = {}
+	var states: Dictionary = {}
 	_ground_recording = true
-	var pieces: Array = GroundLook.pieces(items, _ground_blocked)
+	var pieces: Array = _ground_layout.build(items, _ground_blocked)
 	_ground_recording = false
 	for piece: Dictionary in pieces:
 		var lv: int = piece["lv"]
 		if not is_instance_valid(level_roots.get(lv)):
 			continue
-		if not tools.has(lv):
-			tools[lv] = GroundModels.begin()
-			rims[lv] = _begin()
-		_append_ground(tools[lv], piece)
+		var cell: Vector2i = FieldGrid.cell_of(piece["at"])
+		var key := Vector3i(floori(float(cell.x) / GROUND_CHUNK), floori(float(cell.y) / GROUND_CHUNK), lv)
+		var sky: float = _ground_sky(cell) if lv == 0 else 0.0
+		if lv == 0:
+			_ground_skies[cell] = sky
+		var strength: float = GroundLook.rim_strength(float(piece["rim"]))
+		if not chunks.has(key):
+			chunks[key] = []
+			states[key] = []
+		chunks[key].append({"piece": piece, "sky": sky, "strength": strength})
+		# List indexes change on a pick; only ordered drawing values matter here.
+		states[key].append([piece["model"], piece["at"], piece["yaw"], piece["size"],
+			piece["color"], piece["rim"], sky, strength])
 		var drawn: Dictionary = piece.duplicate()
 		drawn["order"] = _drawn_ground.size()
 		_drawn_ground[int(piece["item"])] = drawn
-		var rim: Dictionary = GroundLook.rim(piece)
-		rim["sky"] = sky_alpha(grid, FieldGrid.cell_of(piece["at"])) if lv == 0 and grid != null else 0.0
-		_rim_quad(rims[lv], rim, GroundLook.rim_strength(float(piece["rim"])))
-	for lv in tools:
-		if not ground_nodes.has(lv):
-			if _ground_rim_material == null:
-				_ground_rim_material = ShaderMaterial.new()
-				_ground_rim_material.shader = preload("res://fx/shaders/ground_rim.gdshader")
-				_ground_rim_material.set_shader_parameter("core", GroundLook.RIM_CORE)
-				_ground_rim_material.set_shader_parameter("snow_keep", GroundLook.RIM_SNOW_KEEP)
-				_ground_rim_material.render_priority = Material.RENDER_PRIORITY_MIN
-			ground_nodes[lv] = _mesh_node(lv)
-			var rim_node := MeshInstance3D.new()
-			rim_node.name = "Rim"
-			rim_node.material_override = _ground_rim_material
-			rim_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			ground_nodes[lv].add_child(rim_node)
-		elif ground_nodes[lv].get_parent() != level_roots[lv]:
-			ground_nodes[lv].reparent(level_roots[lv], false)
-		ground_nodes[lv].mesh = GroundModels.commit(tools[lv])
-		(ground_nodes[lv].get_node("Rim") as MeshInstance3D).mesh = rims[lv].commit()
+	var rebuilt: int = 0
+	for key: Vector3i in ground_chunk_nodes.keys():
+		if not chunks.has(key):
+			_remove_ground_chunk(key)
+			rebuilt += 1
+	for key: Vector3i in chunks:
+		var state: Array = states[key]
+		var node: MeshInstance3D
+		if is_instance_valid(ground_chunk_nodes.get(key)):
+			node = ground_chunk_nodes[key]
+			if node.get_parent() != level_roots[key.z]:
+				node.reparent(level_roots[key.z], false)
+			# Compared as values, not a 32-bit hash: a changed chunk is never kept.
+			if _ground_chunk_states.get(key) == state:
+				continue
+		else:
+			node = _new_ground_chunk(key)
+		var body: GroundModels.Batch = GroundModels.begin()
+		var rims: SurfaceTool = _begin()
+		for entry: Dictionary in chunks[key]:
+			var piece: Dictionary = entry["piece"]
+			_append_ground(body, piece)
+			var rim: Dictionary = GroundLook.rim(piece)
+			rim["sky"] = entry["sky"]
+			_rim_quad(rims, rim, entry["strength"])
+		node.mesh = GroundModels.commit(body)
+		(node.get_node("Rim") as MeshInstance3D).mesh = rims.commit()
+		_ground_chunk_states[key] = state
+		rebuilt += 1
+	ground_rebuild = {"chunks": rebuilt, "searched": _ground_layout.searched.size(), "widened": _ground_layout.widened}
+	# After the build: templates first read during it are already in its meshes.
+	_ground_models_generation = GroundModels.generation
 	_drawn_ground_sig = sig
 
 
@@ -1016,6 +1060,91 @@ func update_ground(items: Array) -> void:
 func drawn_ground(items: Array) -> Dictionary:
 	update_ground(items)
 	return _drawn_ground
+
+
+func _new_ground_chunk(key: Vector3i) -> MeshInstance3D:
+	if _ground_rim_material == null:
+		_ground_rim_material = ShaderMaterial.new()
+		_ground_rim_material.shader = preload("res://fx/shaders/ground_rim.gdshader")
+		_ground_rim_material.set_shader_parameter("core", GroundLook.RIM_CORE)
+		_ground_rim_material.set_shader_parameter("snow_keep", GroundLook.RIM_SNOW_KEEP)
+		_ground_rim_material.render_priority = Material.RENDER_PRIORITY_MIN
+	var node: MeshInstance3D = _mesh_node(key.z)
+	var rim_node := MeshInstance3D.new()
+	rim_node.name = "Rim"
+	rim_node.material_override = _ground_rim_material
+	rim_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.add_child(rim_node)
+	ground_chunk_nodes[key] = node
+	return node
+
+
+func _remove_ground_chunk(key: Vector3i) -> void:
+	var node: Variant = ground_chunk_nodes[key]
+	ground_chunk_nodes.erase(key)
+	_ground_chunk_states.erase(key)
+	if is_instance_valid(node):
+		# Stop drawing now; deferred deletion also releases the child rim.
+		if node.get_parent() != null:
+			node.get_parent().remove_child(node)
+		node.queue_free()
+
+
+func reset_ground() -> void:
+	for key: Vector3i in ground_chunk_nodes.keys():
+		_remove_ground_chunk(key)
+	_ground_layout = GroundLayout.new()
+	_ground_chunk_states.clear()
+	_ground_skies.clear()
+	_ground_sky_grid = null
+	_ground_sky_revision = -1
+	_ground_models_generation = -1
+	_ground_cells.clear()
+	_ground_grids.clear()
+	_ground_revisions.clear()
+	_ground_recording = false
+	_drawn_ground.clear()
+	_ground_sig = 0
+	_drawn_ground_sig = -1
+	ground_rebuild = {"chunks": 0, "searched": 0, "widened": 0}
+
+
+## Hash actual arrays in floor/y/x order, independent of node insertion order.
+func ground_fingerprint() -> int:
+	var keys: Array = ground_chunk_nodes.keys()
+	keys.sort_custom(func(a: Vector3i, b: Vector3i) -> bool:
+		if a.z != b.z:
+			return a.z < b.z
+		return a.y < b.y if a.y != b.y else a.x < b.x)
+	var chunks: Array = []
+	for key: Vector3i in keys:
+		if not is_instance_valid(ground_chunk_nodes[key]):
+			chunks.append(hash([key, null, null]))
+			continue
+		var node: MeshInstance3D = ground_chunk_nodes[key]
+		var rim := node.get_node_or_null("Rim") as MeshInstance3D
+		chunks.append(hash([key,
+			_ground_mesh_fingerprint(node.mesh, [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_COLOR]),
+			_ground_mesh_fingerprint(rim.mesh if rim != null else null, [Mesh.ARRAY_VERTEX, Mesh.ARRAY_COLOR, Mesh.ARRAY_TEX_UV])]))
+	return hash(chunks)
+
+
+static func _ground_mesh_fingerprint(mesh: Mesh, slots: Array) -> Variant:
+	if mesh == null:
+		return null
+	var surfaces: Array = []
+	for surface: int in mesh.get_surface_count():
+		var arrays: Array = mesh.surface_get_arrays(surface)
+		var values: Array = []
+		for slot: int in slots:
+			values.append(arrays[slot])
+		surfaces.append(hash(values))
+	return hash(surfaces)
+
+
+## The open-sky alpha a floor-0 rim at `cell` is drawn with (0 with no grid).
+func _ground_sky(cell: Vector2i) -> float:
+	return sky_alpha(grid, cell) if grid != null else 0.0
 
 
 func _ground_blocked(cell: Vector2i, lv: int) -> bool:
