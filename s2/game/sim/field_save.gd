@@ -1321,12 +1321,16 @@ static func write(d: Dictionary, path: String = PATH) -> bool:
 ## judge returns accepted, newer, or unacceptable. An empty scope disables caching and means
 ## judge can return newer, so a displaced backup is judged too. On failure the newest previously
 ## accepted generation remains at primary or backup; old backups and broken files can be lost.
-## A newer generation is preserved instead of deleted.
+## A newer generation is preserved instead of deleted. A failed write leaves no .tmp, except when removing it
+## fails (remove_tmp warning) or something that cannot be opened as a file sits there (open_tmp warning, kept).
 static func replace_file(path: String, text: String, judge: Callable, fail_step: String, scope: String) -> bool:
 	var bytes := text.to_utf8_buffer()
 	var tmp := path + ".tmp"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
+		# Named like the other stages, so a folder (or anything else) blocking .tmp shows why every write fails.
+		# A folder and what is in it stay where they are.
+		push_warning("open_tmp: %s" % tmp)
 		if FileAccess.file_exists(tmp):
 			_remove_tmp(tmp, fail_step)
 		return false

@@ -14,6 +14,9 @@ const PropModels = preload("res://game/world/prop_models.gd")
 const UiFonts = preload("res://game/ui/ui_fonts.gd")
 const TrainModels = preload("res://game/world/train_model_kit.gd")
 ## Shader gallery (fx library), opened from the menu for a look on the phone.
+## What the menu says when a blocked train slot could not be moved aside (_on_new_start).
+const RETIRE_NOTE_NONE_MOVED := "저장을 옮기지 못해 새로 시작할 수 없어요. 저장 파일은 그대로예요."
+const RETIRE_NOTE_SOME_MOVED := "저장은 모두 남겨 두었지만 일부 파일을 옮기지 못해 새로 시작하지 못했어요."
 const GALLERY_SCENE := "res://fx/gallery.tscn"
 const TRAIN_SCENE := "res://game/train/train.tscn"
 
@@ -265,7 +268,8 @@ func _on_new_start(kind: String) -> void:
 	if choice["kind"] == "blocked":
 		var retired: Dictionary = SliceSave.retire_blocked_train(train_save_path, t)
 		if not bool(retired["ok"]):
-			save_note = "저장을 옮기지 못해 새로 시작할 수 없어요. 저장 파일은 그대로예요."
+			# A later move can fail after an earlier one landed: then a file has a new name, though nothing was lost.
+			save_note = RETIRE_NOTE_NONE_MOVED if (retired["moved"] as Array).is_empty() else RETIRE_NOTE_SOME_MOVED
 			push_warning("train save retirement failed: %s" % String(retired["failed"]))
 			if menu != null:
 				var old_layer := menu.get_parent()
