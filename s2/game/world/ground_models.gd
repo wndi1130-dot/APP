@@ -1,7 +1,8 @@
 extends RefCounted
 ## Read and validate once per name (misses included); cache its triangles as
 ## plain unindexed arrays. No builders, nodes or materials are loaded at runtime.
-## A floor still has one opaque draw surface: a Batch gathers each thing's arrays,
+## Each 16-cell chunk has one opaque surface, rebuilt only when changed.
+## A Batch gathers each thing's arrays,
 ## turned and moved whole in native code (Transform3D * PackedVector3Array), and
 ## commit() makes the one mesh. No SurfaceTool and no per-vertex GDScript on a
 ## rebuild — 11-07 with SurfaceTool.append_from a floor of 17 things took 30-38 ms
@@ -19,6 +20,9 @@ const BOX_ONLY_IDS: Dictionary = {
 	"food_pack": true, "med_box": true, "luxury_pack": true, "medkit": true, "ammo_box": true,
 }
 static var _templates: Dictionary = {}
+## Bumped whenever the cache changes (cache_template, restore_cache), so callers
+## that keep what they read from it (GroundLook's look per id) know to drop it.
+static var generation: int = 0
 ## unit_box()'s arrays, made on first use.
 static var _unit_box: Dictionary = {}
 
@@ -60,6 +64,7 @@ static func cache_template(item_name: String, mesh: ArrayMesh) -> bool:
 	if not data.is_empty():
 		data.merge(_flat_triangles(data))
 	_templates[item_name] = data
+	generation += 1
 	return not data.is_empty()
 
 
@@ -69,6 +74,7 @@ static func cache_snapshot() -> Dictionary:
 
 static func restore_cache(snapshot: Dictionary) -> void:
 	_templates = snapshot.duplicate(true)
+	generation += 1
 
 
 ## A corrupt or empty resource becomes a cached miss and is drawn as a box.

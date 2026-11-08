@@ -848,20 +848,19 @@ func test_a_thing_put_down_shows_on_the_map_and_goes_when_picked_up() -> void:
 	game.set_process(false)
 	var p = game.player
 	game._update_zone(0.1)
-	assert_false(game.view.ground_nodes.has(0) and game.view.ground_nodes[0].mesh != null, "nothing lies there yet")
+	assert_true(game.view.ground_chunk_nodes.is_empty(), "nothing lies there yet")
 	game.ground_items.append({"pos": p.position + Vector3(0.4, 0, 0.4), "id": "plank", "n": 1})
 	game._update_zone(0.1)
-	assert_true(game.view.ground_nodes.has(0))
-	assert_not_null(game.view.ground_nodes[0].mesh, "a plank put down is seen where it lies")
-	assert_not_null((game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh, "on its dark rim")
+	assert_eq(game.view.ground_chunk_nodes.size(), 1)
+	assert_not_null(game.view.ground_chunk_nodes.values()[0].mesh, "a plank put down is seen where it lies")
+	assert_not_null((game.view.ground_chunk_nodes.values()[0].get_node("Rim") as MeshInstance3D).mesh, "on its dark rim")
 	var sky := MapView.sky_alpha(game.view.grid, FieldGrid.cell_of(p.position + Vector3(0.4, 0, 0.4)))
-	var rim_mesh: Mesh = (game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh
+	var rim_mesh: Mesh = (game.view.ground_chunk_nodes.values()[0].get_node("Rim") as MeshInstance3D).mesh
 	for c: Color in rim_mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]:
 		assert_eq(c.a, sky, "open to the sky or under a roof, as the floor it lies on")
 	game.ground_items.clear()
 	game._update_zone(0.1)
-	assert_null(game.view.ground_nodes[0].mesh, "picked up, it is gone")
-	assert_null((game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D).mesh, "its rim with it")
+	assert_true(game.view.ground_chunk_nodes.is_empty(), "picked up, its body and rim are gone")
 
 
 func test_the_map_draws_each_rim_as_dark_as_its_width() -> void:
@@ -873,7 +872,7 @@ func test_the_map_draws_each_rim_as_dark_as_its_width() -> void:
 	var at: Vector3 = game.player.position + Vector3(0.4, 0, 0.4)
 	game.ground_items.append({"pos": at, "id": "plank", "n": 1})
 	game._update_zone(0.1)
-	var rim_node := game.view.ground_nodes[0].get_node("Rim") as MeshInstance3D
+	var rim_node := game.view.ground_chunk_nodes.values()[0].get_node("Rim") as MeshInstance3D
 	for c: Color in rim_node.mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]:
 		assert_almost_eq(c.b, GroundLook.GROUND_RIM_STRENGTH, COLOUR_STEP, "alone: full width, ground strength")
 	# Three on one cell: the spread lays them close, so some rims narrow.
@@ -930,6 +929,19 @@ func test_model_name_footprint_yaw_and_floor_are_from_the_shared_template() -> v
 	assert_almost_eq(rim["size"].x, 1.2 + GroundLook.RIM * 2.0, 0.00001)
 	assert_almost_eq(rim["size"].y, 0.4 + GroundLook.RIM * 2.0, 0.00001)
 	assert_almost_eq(rim["at"].y, 3.0 + GroundLook.RIM_LIFT, 0.00001)
+
+
+func test_looks_kept_per_id_follow_a_changed_model_cache() -> void:
+	var row := {"id": "knife", "n": 1, "pos": Vector3(5.5, 0, 5.5)}
+	assert_true(GroundModels.cache_template("knife", _template()))
+	assert_eq(GroundLook.pieces([row])[0]["size"], Vector3(1.2, 0.08, 0.4))
+	assert_eq(GroundLook.pieces([row])[0]["size"], Vector3(1.2, 0.08, 0.4), "kept, the same")
+	GroundModels.cache_template("knife", null)
+	var after: Dictionary = GroundLook.pieces([row])[0]
+	assert_ne(after["size"], Vector3(1.2, 0.08, 0.4), "the knife's model went away: its look follows")
+	var weapon_row := row.duplicate()
+	weapon_row["weapon"] = {}
+	assert_eq(GroundLook.pieces([weapon_row])[0]["model"], after["model"], "a row's weapon field is part of its look's key")
 
 
 func test_missing_models_and_box_only_ids_and_bags_keep_boxes() -> void:
