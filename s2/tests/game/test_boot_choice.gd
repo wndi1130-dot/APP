@@ -51,8 +51,13 @@ func _clear() -> void:
 
 func _write_text(at: String, text: String) -> void:
 	var file := FileAccess.open(at, FileAccess.WRITE)
+	# A fixture that failed to land would turn a read-rejects assertion into a false pass (6 Pro 51d24129).
+	assert_not_null(file, "write the fixture " + at)
+	if file == null:
+		return
 	file.store_string(text)
 	file.close()
+	assert_eq(FileAccess.get_file_as_string(at), text, "the fixture is on disk " + at)
 
 
 func _table() -> Dictionary:

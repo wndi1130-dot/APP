@@ -254,8 +254,13 @@ func test_1_open_failure_consumes_field_and_slice_injections() -> void:
 	_block(slice_at + ".tmp")
 	FieldSave._test_fail_step = "install"
 	SliceSave._test_fail_step = "install"
+	var field_errors := get_errors().size()
 	assert_false(FieldSave.write(_field(3), field_at))
+	assert_true(_warning("open_tmp: " + field_at + ".tmp", field_errors), "a folder blocking .tmp is named, not silent")
+	var slice_errors := get_errors().size()
 	assert_false(SliceSave.write(_slice(3), slice_at))
+	assert_true(_warning("open_tmp: " + slice_at + ".tmp", slice_errors), "a folder blocking .tmp is named, not silent")
+	assert_false(_warning("install", field_errors), "nothing got as far as installing")
 	assert_eq(FieldSave._test_fail_step, "")
 	assert_eq(SliceSave._test_fail_step, "")
 	assert_eq(_bytes(field_at), FieldSave.to_json(_field(1)).to_utf8_buffer())
@@ -543,6 +548,85 @@ func test_7_unreachable_injections_show_why_failure_cannot_be_forced() -> void:
 		assert_null(_bytes(at + ".bak"))
 		assert_eq(FileAccess.get_file_as_string(at + ".broken"), "{bad primary")
 		assert_false(FileAccess.file_exists(at + ".tmp"))
+
+
+## 6 Pro 51d24129 Medium: every failure stage with a newer train generation in the slot. Expected disk per
+## stage, then the contract on top: the last accepted generation stays at primary or .bak byte for byte,
+## each newer generation stays at its place or a numbered preserved name, the old markers are untouched.
+func test_7_failure_stages_with_newer_train_generations() -> void:
+	var accepted_1 := _train_text(_train(1))
+	var accepted_2 := _train_text(_train(2))
+	var newer_1 := _newer(accepted_1)
+	var newer_2 := _newer(accepted_2)
+	var fresh := _train_text(_train(3))
+	# state -> [primary, backup, accepted generation or "", newer generations]
+	var states: Dictionary = {
+		"accepted_newer": [accepted_1, newer_2, accepted_1, [newer_2]],
+		"newer_accepted": [newer_1, accepted_2, accepted_2, [newer_1]],
+		"newer_newer": [newer_1, newer_2, "", [newer_1, newer_2]],
+	}
+	# state -> step -> [write result, primary, .bak, .primary.broken.2, .bak.broken.2]; null = no file.
+	# An accepted primary rotates into .bak (the newer .bak goes to .bak.broken.2 first); a newer primary
+	# goes to .primary.broken.2 and .bak stays, so remove_dest cannot be forced there and the write lands.
+	var expect: Dictionary = {
+		"accepted_newer": {
+			"remove_dest": [false, accepted_1, newer_2, null, null],
+			"move_primary": [false, accepted_1, null, null, newer_2],
+			"install": [false, accepted_1, null, null, newer_2],
+			"restore": [false, null, accepted_1, null, newer_2],
+			"remove_tmp": [false, accepted_1, null, null, newer_2],
+		},
+		"newer_accepted": {
+			"remove_dest": [true, fresh, accepted_2, newer_1, null],
+			"move_primary": [false, newer_1, accepted_2, null, null],
+			"install": [false, accepted_2, null, newer_1, null],
+			"restore": [false, null, accepted_2, newer_1, null],
+			"remove_tmp": [false, accepted_2, null, newer_1, null],
+		},
+		"newer_newer": {
+			"remove_dest": [true, fresh, newer_2, newer_1, null],
+			"move_primary": [false, newer_1, newer_2, null, null],
+			"install": [false, newer_2, null, newer_1, null],
+			"restore": [false, null, newer_2, newer_1, null],
+			"remove_tmp": [false, newer_2, null, newer_1, null],
+		},
+	}
+	for state: String in states:
+		var row: Array = states[state]
+		for step: String in ["remove_dest", "move_primary", "install", "restore", "remove_tmp"]:
+			var label := "%s %s" % [state, step]
+			var want: Array = expect[state][step]
+			_clear_files()
+			_put(train_at, row[0])
+			_put(train_at + ".bak", row[1])
+			_markers(train_at)
+			for at: String in [train_at, train_at + ".bak"]:
+				var text: String = row[0] if at == train_at else row[1]
+				var status := "newer" if text in (row[3] as Array) else "accepted"
+				assert_eq(String(SliceSave._train_candidate(text, tables)["status"]), status, label + " fixture " + at)
+			var error_index := get_errors().size()
+			SliceSave._test_fail_step = step
+			assert_eq(SliceSave.write_train(_train(3), tables, train_at), want[0], label)
+			assert_eq(SliceSave._test_fail_step, "", label + " injection consumed")
+			assert_eq(_warning(step, error_index), not bool(want[0]), label + " warning names the stage")
+			var places: Array = ["", ".bak", ".primary.broken.2", ".bak.broken.2"]
+			for i: int in places.size():
+				var have: Variant = _bytes(train_at + places[i])
+				var expected: Variant = null if want[i + 1] == null else (want[i + 1] as String).to_utf8_buffer()
+				assert_eq(have, expected, "%s %s" % [label, places[i] if places[i] != "" else "primary"])
+			assert_eq(_bytes(train_at + ".tmp"), fresh.to_utf8_buffer() if step == "remove_tmp" else null, label + " tmp")
+			assert_eq(FileAccess.get_file_as_string(train_at + ".broken"), "older broken marker", label)
+			assert_eq(FileAccess.get_file_as_string(train_at + ".primary.broken"), "preserved primary marker", label)
+			assert_eq(FileAccess.get_file_as_string(train_at + ".bak.broken"), "preserved backup marker", label)
+			# The contract itself, apart from the layout above.
+			if String(row[2]) != "" and not bool(want[0]):
+				var kept := [_bytes(train_at), _bytes(train_at + ".bak")]
+				assert_true((row[2] as String).to_utf8_buffer() in kept, label + " the last accepted generation stays at primary or .bak")
+			var everywhere := []
+			for place: String in places:
+				everywhere.append(_bytes(train_at + place))
+			for newer: String in row[3]:
+				assert_true(newer.to_utf8_buffer() in everywhere, label + " a newer generation is never deleted")
 
 
 func test_8_scope_mismatch_and_same_length_change_force_previous_parse() -> void:

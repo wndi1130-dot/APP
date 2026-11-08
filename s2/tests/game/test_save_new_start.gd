@@ -223,7 +223,8 @@ func test_second_move_failure_keeps_menu_blocked_then_retry_moves_only_cause() -
 	assert_eq(boot.starts, [])
 	assert_not_null(boot.menu)
 	assert_null(old_layer.get_parent(), "the previous menu layer was removed")
-	assert_eq(boot.save_note, "저장을 옮기지 못해 새로 시작할 수 없어요. 저장 파일은 그대로예요.")
+	# The first move landed (primary → .primary.broken), so the note must not say the files are as they were (6 Pro 51d24129 Low).
+	assert_eq(boot.save_note, "저장은 모두 남겨 두었지만 일부 파일을 옮기지 못해 새로 시작하지 못했어요.")
 	var note := boot.menu.find_child("SaveNote", true, false) as Label
 	assert_not_null(note)
 	if note != null:
@@ -237,6 +238,21 @@ func test_second_move_failure_keeps_menu_blocked_then_retry_moves_only_cause() -
 	assert_eq(boot.starts, ["field"])
 	_assert_preserved(pair[0], pair[1])
 	assert_false(FileAccess.file_exists(train_at + ".primary.broken.2"))
+	boot.free()
+
+
+func test_first_move_failure_says_the_files_are_as_they_were() -> void:
+	var pair := _blocked_pair(true)
+	var boot := _boot()
+	SliceSave._test_retire_fail = 1
+	_press(boot, "field")
+	assert_eq(SliceSave._test_retire_fail, -1)
+	assert_eq(boot.starts, [])
+	assert_eq(boot.save_note, "저장을 옮기지 못해 새로 시작할 수 없어요. 저장 파일은 그대로예요.")
+	assert_eq(FileAccess.get_file_as_bytes(train_at), pair[0], "nothing moved: the primary is where it was")
+	assert_eq(FileAccess.get_file_as_bytes(train_at + ".bak"), pair[1])
+	assert_false(FileAccess.file_exists(train_at + ".primary.broken"))
+	assert_false(FileAccess.file_exists(train_at + ".bak.broken"))
 	boot.free()
 
 
