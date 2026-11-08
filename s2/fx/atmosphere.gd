@@ -310,8 +310,9 @@ const SKY_BLUE_CHROMA := 0.22
 
 ## What each weather drawn does to the sky and light. cloud: cover 0..1 (clear
 ## keeps broken cloud, so shadows cross the ground). sun: what is left of the
-## direct sun. fill: the flat light grey skies give back. veil: how far the sky
-## goes to veil_color. haze: how much distance fades. fall: how hard it falls.
+## direct sun. fill: the flat light grey skies give back. night_fill (optional,
+## else fill): that light at full night (fill_for). veil: how far the sky goes to
+## veil_color. haze: how much distance fades. fall: how hard it falls.
 const WEATHER: Dictionary = {
 	"clear": {"cloud": 0.28, "sun": 1.35, "fill": 1.0, "veil": 0.0, "veil_color": Color(0.7, 0.72, 0.75), "haze": 0.18, "fall": 0.0},
 	"overcast": {"cloud": 0.95, "sun": 0.38, "fill": 1.25, "veil": 0.78, "veil_color": Color(0.50, 0.52, 0.55), "haze": 0.45, "fall": 0.0},
@@ -321,10 +322,11 @@ const WEATHER: Dictionary = {
 	# A sleet stop's dusk (decision 470 line V 0.25, the first stop's view on
 	# 2026-11-08): V 0.248 at fill 1.15, 0.265 at 1.30 (a 1.4 C sleet stop 0.239 ->
 	# 0.254~0.255), under the rain's 1.45 (0.267) so a sleet dusk is not the lighter
-	# one. At midday the closed sky's give-back sets the light; at night the fill
-	# lifts the band's 0.16 to 0.208 (the field's floor is 0.2, so +4 % there; the
-	# stop cinema, the view from the train and the map edge take all of it).
-	"sleet": {"cloud": 0.96, "sun": 0.32, "fill": 1.3, "veil": 0.86, "veil_color": Color(0.44, 0.46, 0.48), "haze": 0.55, "fall": 0.6},
+	# one. At midday the closed sky's give-back sets the light. The night keeps the
+	# old 1.15 (night_fill; decision 471 B3: the night as a whole is not lit up):
+	# the fill would lift the band's 0.16 to 0.208 there, the stop cinema, the view
+	# from the train and the map edge taking all of it.
+	"sleet": {"cloud": 0.96, "sun": 0.32, "fill": 1.3, "night_fill": 1.15, "veil": 0.86, "veil_color": Color(0.44, 0.46, 0.48), "haze": 0.55, "fall": 0.6},
 	# Rain is the first stop's weather (late autumn +6 C): the fill makes up at dusk
 	# and night what the wet ground and models take (by day the closed sky's give-back
 	# sets the light), and the veil a grey near the overcast's (decision 470: dusk V
@@ -409,6 +411,22 @@ static func drawn_kinds(kinds: Array, temp_c: float) -> Array:
 		if WEATHER.has(d) and not out.has(d):
 			out.append(d)
 	return out
+
+
+## The grey sky's fill for drawn kinds (from drawn_kinds) at a night share 0..1
+## (band_weights' night): the most any kind gives, going to the most night_fill
+## (a kind without one keeps its fill) as the night comes in. No drawn kind is
+## the clear sky's 1.0.
+static func fill_for(drawn: Array, night_part: float) -> float:
+	if drawn.is_empty():
+		return 1.0
+	var day := 0.0
+	var night := 0.0
+	for k in drawn:
+		var row: Dictionary = WEATHER[k]
+		day = maxf(day, float(row["fill"]))
+		night = maxf(night, float(row.get("night_fill", row["fill"])))
+	return lerpf(day, night, clampf(night_part, 0.0, 1.0))
 
 
 ## How dark the hour is for the air: full night 1, dawn 0.6, dusk 0.3 of the
@@ -525,7 +543,6 @@ static func look(hour: float, kinds: Array, region_name := DEFAULT_REGION, cold 
 	# Weather: most cloud, least sun, the heaviest veil and haze win.
 	var cloud := 0.0
 	var sun_k := 10.0
-	var fill := 0.0
 	var veil := 0.0
 	var veil_color := Color(0.7, 0.72, 0.75)
 	var haze := 0.12
@@ -534,7 +551,6 @@ static func look(hour: float, kinds: Array, region_name := DEFAULT_REGION, cold 
 		var row: Dictionary = WEATHER[k]
 		cloud = maxf(cloud, float(row["cloud"]))
 		sun_k = minf(sun_k, float(row["sun"]))
-		fill = maxf(fill, float(row["fill"]))
 		if float(row["veil"]) > veil:
 			veil = float(row["veil"])
 			veil_color = row["veil_color"]
@@ -542,7 +558,6 @@ static func look(hour: float, kinds: Array, region_name := DEFAULT_REGION, cold 
 		fall = maxf(fall, float(row["fall"]))
 	if drawn.is_empty():
 		cloud = float(WEATHER["clear"]["cloud"])
-		fill = 1.0
 		sun_k = 1.0
 	haze = clampf(haze + float(reg["mist"]) * 0.15 * (1.0 - float(w["day"]) * 0.5), 0.0, 1.0)
 	haze = clampf(haze + float(region_look(region_name)["haze"]), 0.0, 1.0)
@@ -566,7 +581,7 @@ static func look(hour: float, kinds: Array, region_name := DEFAULT_REGION, cold 
 	# The clear sky's extra sun is the day's; moonlight is there under a clear sky only.
 	var sun_energy := _mix_num(w, "sun_energy") * lerpf(sun_k, minf(sun_k, 1.0), night_part) * lerpf(lerpf(0.35, 1.0, up), 1.0, night_part)
 	sun_energy *= lerpf(1.0, lerpf(1.0, 0.35, cloud), night_part)
-	var ambient_energy := _mix_num(w, "ambient_energy") * fill
+	var ambient_energy := _mix_num(w, "ambient_energy") * fill_for(drawn, night_part)
 	# Under a closed sky the fill is the sky's grey, not the band's tint. The
 	# veil takes the colour, not the light: cloud greys the day as the
 	# reference's cloudy palette does (CLOUD_KEEP below sets how much it dims).

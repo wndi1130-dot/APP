@@ -983,3 +983,23 @@ func test_a_sleet_dusk_keeps_over_the_470_dusk_line_and_under_a_rain_dusk() -> v
 		+ float(Atmosphere.BANDS["day"]["ambient_energy"]) * float(at_dusk["weights"]["day"])
 	# 0.46 x 1.30 = 0.598 at the first stop's sleet dusk (0.529 at 1.15).
 	assert_gte(float(at_dusk["ambient_energy"]), band * (fill - 0.02), "the sleet dusk takes its fill")
+
+
+func test_a_sleet_night_keeps_its_old_light() -> void:
+	# Decision 471 B3: the night as a whole is not lit up. The sleet dusk's fill
+	# (1.30, decision 470) does not reach the night: full night keeps 1.15, the
+	# band's 0.16 x 1.15 = 0.184 (0.208 if the dusk fill went on).
+	assert_almost_eq(Atmosphere.fill_for(["sleet"], 1.0), 1.15, 0.0001, "sleet at full night")
+	assert_almost_eq(Atmosphere.fill_for(["sleet"], 0.0), float(Atmosphere.WEATHER["sleet"]["fill"]), 0.0001, "sleet with no night")
+	var l: Dictionary = Atmosphere.look(22.0, ["sleet"], "K1", 0.2, {"temp_c": 0.0})
+	assert_eq(l["kinds"], ["sleet"], "drawn as sleet at 0 C")
+	assert_almost_eq(float(l["weights"]["night"]), 1.0, 0.001, "22 h is full night")
+	assert_almost_eq(float(l["ambient_energy"]), 0.184, 0.003, "the sleet night's light as before")
+	# Every other kind keeps one fill day and night.
+	for kind: String in Atmosphere.WEATHER:
+		if kind == "sleet":
+			continue
+		var f := float(Atmosphere.WEATHER[kind]["fill"])
+		assert_almost_eq(Atmosphere.fill_for([kind], 1.0), f, 0.0001, "%s at night" % kind)
+		assert_almost_eq(Atmosphere.fill_for([kind], 0.0), f, 0.0001, "%s by day" % kind)
+	assert_eq(Atmosphere.fill_for([], 1.0), 1.0, "no drawn kind: the clear sky's")
