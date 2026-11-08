@@ -923,6 +923,14 @@ var _ground_cells: Dictionary = {}  # floor -> queried cell -> blocked
 var _ground_grids: Dictionary = {}
 var _ground_revisions: Dictionary = {}
 var _ground_recording: bool = false
+## Floor-0 drawn cell -> the open-sky alpha baked into its rim, and the grid it
+## was read from: a swapped map or a new roof can change it with no wall moved.
+var _ground_skies: Dictionary = {}
+var _ground_sky_grid: FieldGrid = null
+var _ground_sky_revision: int = -1
+## GroundModels.generation when the meshes were last made: a template replaced
+## under the same name and size changes a body with no list or wall changed.
+var _ground_models_generation: int = -1
 
 
 static func _ground_signature(items: Array, roots: Dictionary) -> int:
@@ -941,7 +949,8 @@ var _ground_rim_material: ShaderMaterial
 ## Each whole footprint and rim belong to the chunk containing its centre.
 func update_ground(items: Array) -> void:
 	var sig: int = _ground_signature(items, level_roots)
-	if not level_roots.is_empty() and sig == _ground_sig and sig == _drawn_ground_sig:
+	if not level_roots.is_empty() and sig == _ground_sig and sig == _drawn_ground_sig \
+			and GroundModels.generation == _ground_models_generation:
 		var changed := false
 		for lv: int in _ground_cells:
 			var floor_grid: FieldGrid = levels.get(lv, grid if lv == 0 else null)
@@ -957,6 +966,15 @@ func update_ground(items: Array) -> void:
 				break
 			_ground_grids[lv] = floor_grid
 			_ground_revisions[lv] = revision
+		var sky_revision: int = grid.revision if grid != null else -1
+		if not changed and (grid != _ground_sky_grid or sky_revision != _ground_sky_revision):
+			for cell: Vector2i in _ground_skies:
+				if _ground_sky(cell) != float(_ground_skies[cell]):
+					changed = true
+					break
+			if not changed:
+				_ground_sky_grid = grid
+				_ground_sky_revision = sky_revision
 		if not changed:
 			return
 	_ground_sig = sig
@@ -964,6 +982,12 @@ func update_ground(items: Array) -> void:
 	_ground_cells.clear()
 	_ground_grids.clear()
 	_ground_revisions.clear()
+	_ground_skies.clear()
+	_ground_sky_grid = grid
+	_ground_sky_revision = grid.revision if grid != null else -1
+	if GroundModels.generation != _ground_models_generation:
+		# A template may have changed under a name: make every chunk again.
+		_ground_chunk_states.clear()
 	if level_roots.is_empty():
 		var removed: int = ground_chunk_nodes.size()
 		for key: Vector3i in ground_chunk_nodes.keys():
@@ -983,7 +1007,9 @@ func update_ground(items: Array) -> void:
 			continue
 		var cell: Vector2i = FieldGrid.cell_of(piece["at"])
 		var key := Vector3i(floori(float(cell.x) / GROUND_CHUNK), floori(float(cell.y) / GROUND_CHUNK), lv)
-		var sky: float = sky_alpha(grid, cell) if lv == 0 and grid != null else 0.0
+		var sky: float = _ground_sky(cell) if lv == 0 else 0.0
+		if lv == 0:
+			_ground_skies[cell] = sky
 		var strength: float = GroundLook.rim_strength(float(piece["rim"]))
 		if not chunks.has(key):
 			chunks[key] = []
@@ -1025,6 +1051,8 @@ func update_ground(items: Array) -> void:
 		_ground_chunk_states[key] = state
 		rebuilt += 1
 	ground_rebuild = {"chunks": rebuilt, "searched": _ground_layout.searched.size(), "widened": _ground_layout.widened}
+	# After the build: templates first read during it are already in its meshes.
+	_ground_models_generation = GroundModels.generation
 	_drawn_ground_sig = sig
 
 
@@ -1067,6 +1095,10 @@ func reset_ground() -> void:
 		_remove_ground_chunk(key)
 	_ground_layout = GroundLayout.new()
 	_ground_chunk_states.clear()
+	_ground_skies.clear()
+	_ground_sky_grid = null
+	_ground_sky_revision = -1
+	_ground_models_generation = -1
 	_ground_cells.clear()
 	_ground_grids.clear()
 	_ground_revisions.clear()
@@ -1108,6 +1140,11 @@ static func _ground_mesh_fingerprint(mesh: Mesh, slots: Array) -> Variant:
 			values.append(arrays[slot])
 		surfaces.append(hash(values))
 	return hash(surfaces)
+
+
+## The open-sky alpha a floor-0 rim at `cell` is drawn with (0 with no grid).
+func _ground_sky(cell: Vector2i) -> float:
+	return sky_alpha(grid, cell) if grid != null else 0.0
 
 
 func _ground_blocked(cell: Vector2i, lv: int) -> bool:
