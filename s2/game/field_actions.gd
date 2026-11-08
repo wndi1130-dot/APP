@@ -306,37 +306,53 @@ func _stand_for(p, kind: String, at: Vector3) -> Dictionary:
 
 
 ## The walkable neighbour of a box or spot cell (on floor lv) the walker gets to by
-## the shortest walk, and that walk ({"cell", "path"}); the one nearest in a straight
-## line (_side_cell, no walk) when the walk gets to none of them, as before.
+## the shortest walk, and that walk ({"cell", "path"}; no walk when already there);
+## the one nearest in a straight line (_side_cell, no walk) when the walk gets to none
+## of them, as before. The sides' walks share their stairs (game.find_paths).
 func _walked_side(lg, c: Vector2i, lv: int, from: Vector3) -> Dictionary:
-	var best := {"cell": c, "path": PackedVector3Array(), "length": INF}
+	var sides: Array = []
+	var goals: Array = []
 	for o in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 		var n: Vector2i = c + o
 		if not lg.people_can_walk(n) or lg.blocks_body(n):
 			continue
-		var walk: Dictionary = _walk_to(from, game.lift(n, lv))
-		if float(walk["length"]) < float(best["length"]):
-			best = walk
-			best["cell"] = n
-	if float(best["length"]) == INF:
-		return {"cell": _side_cell(lg, c, from), "path": PackedVector3Array()}
-	return best
+		if FieldGrid.cell_of(from) == n and game.level_of(from) == lv:
+			return {"cell": n, "path": PackedVector3Array()}
+		sides.append(n)
+		goals.append(game.lift(n, lv))
+	var paths: Array = game.find_paths(from, goals, false) if not goals.is_empty() else []
+	var best := -1
+	var best_length := INF
+	for i in sides.size():
+		var length := _walk_length(from, paths[i], goals[i])
+		if length < best_length:
+			best_length = length
+			best = i
+	if best < 0:
+		# None is walked to: the side in a straight line, and the walk that got nearest.
+		var near := PackedVector3Array()
+		var at := FieldGrid.center(c)
+		for path: PackedVector3Array in paths:
+			if not path.is_empty() and (near.is_empty() or _flat(path[path.size() - 1], at) < _flat(near[near.size() - 1], at)):
+				near = path
+		return {"cell": _side_cell(lg, c, from), "path": near}
+	return {"cell": sides[best], "path": paths[best]}
 
 
-## The walk from `from` to `to`, stairs and all, and how long it is ({"path",
-## "length"}; INF when it stops short, 0 and no walk when already there).
-func _walk_to(from: Vector3, to: Vector3) -> Dictionary:
-	if FieldGrid.cell_of(from) == FieldGrid.cell_of(to) and game.level_of(from) == game.level_of(to):
-		return {"path": PackedVector3Array(), "length": 0.0}
-	var path: PackedVector3Array = game.find_path(from, to, false)
+static func _flat(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+
+## How long a walk from `from` along `path` is; INF when it stops short of `to`.
+static func _walk_length(from: Vector3, path: PackedVector3Array, to: Vector3) -> float:
 	if path.is_empty() or path[path.size() - 1].distance_to(to) > 0.01:
-		return {"path": path, "length": INF}
+		return INF
 	var length := 0.0
 	var last := from
 	for point: Vector3 in path:
 		length += last.distance_to(point)
 		last = point
-	return {"path": path, "length": length}
+	return length
 
 
 ## The walkable neighbour of a door/window cell on the walker's side.

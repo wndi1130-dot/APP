@@ -1841,25 +1841,75 @@ func _open_below(ground: Vector3, upper: int) -> bool:
 ## room of this floor only a stair from below leads to) is walked to down one
 ## house's stairs and up another's (_stairs_to). Ladders are not taken by a path
 ## (the dead cannot climb; people use the ladder spot): a goal up a ladder, or any
-## goal no stair leads to, ends as near as the start's floor allows. So does one
-## whose walk to a stair stops short (a locked house): never on through the wall.
+## goal no stair leads to, ends as near as the start's floor allows. A walk to a
+## stair that stops short (a locked house) is tried once more without that house's
+## stairs (a cellar hatch outside, say); with none, it ends where it stopped, never
+## on through the wall.
 func find_path(from: Vector3, to: Vector3, for_dead: bool = false) -> PackedVector3Array:
-	var start_lv := level_of(from)
-	var lv := start_lv
+	return find_paths(from, [to], for_dead)[0]
+
+
+## A path from `from` to each of `tos` (the sides of one box, say). The stairs and
+## the walk up to the last of them are found once for all the goals in one room of
+## one floor; only the last floor's walk is searched for each.
+func find_paths(from: Vector3, tos: Array, for_dead: bool = false) -> Array:
+	var out: Array = []
+	var leads: Dictionary = {}
+	for to: Vector3 in tos:
+		var goal := level_of(to)
+		var key := Vector2i(goal, _room(goal, FieldGrid.cell_of(to)))
+		if not leads.has(key):
+			leads[key] = _lead(from, to, for_dead)
+		out.append(_finish(leads[key], to, for_dead))
+	return out
+
+
+## The walk from `from` down and up the stairs towards `to`, to the top of the last
+## one ({"path", "at", "lv", "stopped"}): "stopped" when a walk to a stair stopped
+## short and no other run of stairs got further.
+func _lead(from: Vector3, to: Vector3, for_dead: bool) -> Dictionary:
+	var lead := _walk_stairs(from, _stairs_to(from, to), for_dead)
+	if int(lead["blocked"]) < 0:
+		return lead
+	var other: Array = _round_stairs(from, to, _house_stairs(int(lead["blocked"]), int(lead["lv"])))
+	if not other.is_empty():
+		var again := _walk_stairs(from, other, for_dead)
+		if int(again["blocked"]) < 0:
+			return again
+	lead["stopped"] = true
+	return lead
+
+
+## Walks `route` from `from`: {"path", "at", "lv", "blocked": the stair whose walk
+## stopped short (its index), else -1, "stopped": false}. A walk that stops short
+## ends the path where it stopped.
+func _walk_stairs(from: Vector3, route: Array, for_dead: bool) -> Dictionary:
+	var lv := level_of(from)
 	var out := PackedVector3Array()
 	var at := from
-	for step: Dictionary in _stairs_to(from, to):
+	for step: Dictionary in route:
 		var cell: Vector2i = step["cell"]
 		var foot := lift(cell, lv)
 		if FieldGrid.cell_of(at) != cell:
 			var leg: PackedVector3Array = levels[lv].find_path(at, foot, for_dead)
 			if leg.is_empty() or _flat(leg[leg.size() - 1], foot) > STAIR_REACH:
-				return _on_floor(start_lv, from, to, for_dead)
+				_append_level(out, leg, lv)
+				return {"path": out, "at": at, "lv": lv, "blocked": int(step["stair"]), "stopped": false}
 			_append_level(out, leg, lv)
 		out.append(foot)
 		lv = step["to"]
 		at = lift(cell, lv)
 		out.append(at)
+	return {"path": out, "at": at, "lv": lv, "blocked": -1, "stopped": false}
+
+
+## The path along `lead` on to `to`: the last floor's walk after the stairs.
+func _finish(lead: Dictionary, to: Vector3, for_dead: bool) -> PackedVector3Array:
+	var out: PackedVector3Array = (lead["path"] as PackedVector3Array).duplicate()
+	if lead["stopped"]:
+		return out
+	var at: Vector3 = lead["at"]
+	var lv: int = lead["lv"]
 	if FieldGrid.cell_of(at) == FieldGrid.cell_of(to) and not out.is_empty():
 		return out
 	var last: PackedVector3Array = levels[lv].find_path(at, to, for_dead)
@@ -1874,15 +1924,20 @@ func find_path(from: Vector3, to: Vector3, for_dead: bool = false) -> PackedVect
 const STAIR_REACH: float = 1.5
 
 
-## As near to `to` as floor lv lets a walk from `from` get (the A* stops where it must).
-func _on_floor(lv: int, from: Vector3, to: Vector3, for_dead: bool) -> PackedVector3Array:
-	var out := PackedVector3Array()
-	_append_level(out, levels[lv].find_path(from, to, for_dead), lv)
-	return out
+## The stairs (by index) of the house stair i stands in on floor lv, i itself when
+## it stands outside every house.
+func _house_stairs(i: int, lv: int) -> Dictionary:
+	var skip := {i: true}
+	var house: int = levels[lv].building_at(stairs[i]["cell"])
+	if house >= 0:
+		for j in stairs.size():
+			if levels[lv].building_at(stairs[j]["cell"]) == house:
+				skip[j] = true
+	return skip
 
 
 ## The stairs a walk from `from` to `to` takes, in order: {"cell", "to": the level
-## stepped onto}. None when both are in one room of one floor (the ground is one
+## stepped onto, "stair": its index}. None when both are in one room of one floor (the ground is one
 ## piece), or when no stair leads to the goal's room. Straight up or down first, as
 ## it always went (_straight_stairs); down and up again only when that finds none.
 func _stairs_to(from: Vector3, to: Vector3) -> Array:
@@ -1907,7 +1962,9 @@ func _straight_stairs(from: Vector3, to: Vector3) -> Array:
 		var next_lv := lv + (1 if goal > lv else -1)
 		var best: Dictionary = {}
 		var best_cost := INF
-		for s: Dictionary in stairs:
+		var best_i := -1
+		for i in stairs.size():
+			var s: Dictionary = stairs[i]
 			if not _links(s, lv, next_lv):
 				continue
 			if not _joined(lv, FieldGrid.cell_of(at), s["cell"]) or not _reaches(s["cell"], next_lv, to_cell, goal):
@@ -1917,9 +1974,10 @@ func _straight_stairs(from: Vector3, to: Vector3) -> Array:
 			if cost < best_cost:
 				best_cost = cost
 				best = s
+				best_i = i
 		if best.is_empty():
 			return []
-		out.append({"cell": best["cell"], "to": next_lv})
+		out.append({"cell": best["cell"], "to": next_lv, "stair": best_i})
 		at = lift(best["cell"], next_lv)
 		lv = next_lv
 	return out if lv == goal else []
@@ -1933,8 +1991,9 @@ const STAIR_WALK: float = 2.0
 ## Down and up again: the stairs, in order, of the shortest straight-line walk from
 ## `from` to `to` through any stairs (Dijkstra over the stairs' ends, which join when
 ## they are on one floor in one room; _stair_index). None, before any walk is
-## searched, when no run of stairs joins the start's room to the goal's.
-func _round_stairs(from: Vector3, to: Vector3) -> Array:
+## searched, when no run of stairs joins the start's room to the goal's. The stairs
+## in `skip` (by index) are not taken.
+func _round_stairs(from: Vector3, to: Vector3, skip: Dictionary = {}) -> Array:
 	var lv := level_of(from)
 	var goal := level_of(to)
 	# Rooms first: labelling a floor anew drops the stair index, made again below.
@@ -1974,7 +2033,7 @@ func _round_stairs(from: Vector3, to: Vector3) -> Array:
 			best_end = k
 		# Up or down this stair (its other end), or on to another stair's end in this room.
 		var other := k ^ 1
-		if _end_group[other] >= 0 and done[other] == 0 and walk[k] + STAIR_WALK < walk[other]:
+		if _end_group[other] >= 0 and done[other] == 0 and not skip.has(k >> 1) and walk[k] + STAIR_WALK < walk[other]:
 			walk[other] = walk[k] + STAIR_WALK
 			came[other] = k
 		for j: int in _group_ends[group]:
@@ -1987,7 +2046,7 @@ func _round_stairs(from: Vector3, to: Vector3) -> Array:
 	var end := best_end
 	while end >= 0 and came[end] >= 0:
 		if came[end] == (end ^ 1):
-			out.push_front({"cell": _end_cell[end], "to": _end_lv[end]})
+			out.push_front({"cell": _end_cell[end], "to": _end_lv[end], "stair": end >> 1})
 		end = came[end]
 	return out
 
