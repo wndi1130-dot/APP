@@ -333,7 +333,7 @@ func test_supplies_train_slot_of_the_slice_writes_the_same_versions() -> void:
 	for pair: Array in [[old, 1], [on, 3]]:
 		var g: Dictionary = pair[0]
 		var written: Dictionary = {}
-		assert_true(SliceSave.write_train(g, TRAIN_PATH, written))
+		assert_true(SliceSave.write_train(g, _t, TRAIN_PATH, written))
 		# This slot keeps every value's type (field_save.gd's codec), so read it through that codec.
 		# A supplies run's 3 is slot_board's int; any other board's number keeps the type it had.
 		var on_disk: Variant = SliceSave._parse(TRAIN_PATH).get("version")

@@ -237,7 +237,7 @@ func test_a_train_slot_with_a_broken_packed_run_is_not_loaded() -> void:
 		g["dom"] = TrainDom.start()
 	TrainDom.ensure(g)
 	TrainSave.fill_defaults(g)
-	assert_true(SliceSave.write_train(g, TRAIN_AT))
+	assert_true(SliceSave.write_train(g, board[1], TRAIN_AT))
 	assert_not_null(TrainSave.load_slot(board[1], TRAIN_AT, TRAIN_AT + ".broken")["g"], "the slot as written loads")
 	var parsed: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(TRAIN_AT))
 	parsed["packed_run"] = {"$type": "PackedInt32Array", "base64": "AQID"}

@@ -51,8 +51,13 @@ func _clear() -> void:
 
 func _write_text(at: String, text: String) -> void:
 	var file := FileAccess.open(at, FileAccess.WRITE)
+	# A fixture that failed to land would turn a read-rejects assertion into a false pass (6 Pro 51d24129).
+	assert_not_null(file, "write the fixture " + at)
+	if file == null:
+		return
 	file.store_string(text)
 	file.close()
+	assert_eq(FileAccess.get_file_as_string(at), text, "the fixture is on disk " + at)
 
 
 func _table() -> Dictionary:
@@ -74,7 +79,7 @@ func _board(applied: Dictionary = {}) -> Dictionary:
 
 func _write_train(g: Dictionary, at: String = "") -> String:
 	var path: String = at if at != "" else train_at
-	assert_true(SliceSave.write_train(g, path))
+	assert_true(SliceSave.write_train(g, _table(), path))
 	return FileAccess.get_file_as_string(path)
 
 
@@ -273,7 +278,7 @@ func test_train_read_accepts_a_pairs_slot_of_the_current_version() -> void:
 func test_train_read_skips_a_slot_with_a_bad_record_row() -> void:
 	var bad: Dictionary = _board({})
 	bad["fieldReturns"] = {"applied": {}, "records": [{"receiptId": 1, "seg": 0}]}
-	_write_train(bad)
+	_write_text(train_at, SliceSave._text(TrainSave.slot_board(bad)))
 	_write_train(_board({"ret_resume": true}), other_at)
 	var backup_text: String = FileAccess.get_file_as_string(other_at)
 	_write_text(train_at + ".bak", backup_text)
