@@ -59,6 +59,42 @@ func _sample() -> Dictionary:
 	}
 
 
+func test_581_heat_optional_keys_validate_and_preserve_types() -> void:
+	var saved := _sample()
+	var heat := {"heat": 90.0, "wet": 0.8, "cold_stage": 2, "hand_risk": 50.0,
+		"fire_warm_stacks": 2, "fire_charge_s": 12.5, "fire_decay_s": 42.0,
+		"cold_frozen_s": 120.0, "cold_risk_units": 0.5,
+		"frozen_risk_block_s": 120.0, "frozen_block_weighted_s": 60.0,
+		"wet_risk_block_s": 30.0, "wet_block_weighted_s": 15.0, "wet_risk_given": false}
+	saved["people"][0]["heat"] = heat
+	var back: Dictionary = FieldSave.from_json(FieldSave.to_json(saved))
+	assert_false(back.is_empty())
+	if not back.is_empty():
+		assert_eq(back["people"][0]["heat"], heat)
+	for bad in [{"cold_stage": 4}, {"cold_stage": 1.5}, {"cold_stage": true}, {"cold_stage": "2"},
+		{"hand_risk": -1.0}, {"hand_risk": 101.0}, {"hand_risk": NAN}, {"hand_risk": INF},
+		{"fire_warm_stacks": 4}, {"fire_warm_stacks": 1.5}, {"fire_charge_s": 60.0}, {"fire_decay_s": -1.0},
+		{"cold_frozen_s": -1.0}, {"cold_risk_units": INF}, {"frozen_risk_block_s": 180.0},
+		{"frozen_block_weighted_s": 121.0}, {"wet_risk_block_s": 180.0},
+		{"wet_block_weighted_s": 31.0}, {"wet_risk_given": 1}, {"heat": NAN}, {"wet": 1.1}]:
+		var invalid: Dictionary = heat.duplicate()
+		invalid.merge(bad, true)
+		saved["people"][0]["heat"] = invalid
+		assert_eq(FieldSave.from_json(FieldSave.to_json(saved)), {}, str(bad))
+	for key: String in heat:
+		if key == "wet_risk_given":
+			continue
+		for value: Variant in [NAN, INF, -INF, "0", true, null, [], {}]:
+			var invalid: Dictionary = heat.duplicate()
+			invalid[key] = value
+			saved["people"][0]["heat"] = invalid
+			assert_eq(FieldSave.from_json(FieldSave.to_json(saved)), {}, key + "=" + str(value))
+	saved["people"][0]["heat"] = {"heat": 90.0, "wet": 0.0}
+	assert_false(FieldSave.from_json(FieldSave.to_json(saved)).is_empty(), "새 키 없는 옛 저장")
+	saved["people"][0].erase("heat")
+	assert_false(FieldSave.from_json(FieldSave.to_json(saved)).is_empty(), "heat 자체가 없는 옛 저장")
+
+
 func test_a_save_goes_to_json_and_back_whole() -> void:
 	var d := _sample()
 	var back := FieldSave.from_json(FieldSave.to_json(d))

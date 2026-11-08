@@ -50,6 +50,9 @@ const LootDress = preload("res://game/sim/loot_dress.gd")
 const LootRules = preload("res://game/sim/loot_rules.gd")
 const LootTables = preload("res://game/sim/loot_tables.gd")
 const Wear = preload("res://game/sim/wear.gd")
+const BodyHeat = preload("res://game/sim/body_heat.gd")
+# 581 OK-9, 설계 6.1. FieldGrid는 한 칸 1m이며 기존 난로 반경과 별개다.
+const SMALL_FIRE_CELLS := 3.0
 const Weather = preload("res://game/sim/weather.gd")
 const SmellRules = preload("res://game/sim/smell_rules.gd")
 const FxState = preload("res://fx/fx_state.gd")
@@ -690,6 +693,8 @@ func _ready() -> void:
 	_update_camera(1.0)
 	_refresh_vision()
 	telemetry.zone_enter(grid.zone_at(FieldGrid.cell_of(player.position)), 0.0)
+	for person in people:
+		person.refresh_cold(weather.ambient_c, weather.wind)
 	# Coming back to a stop left mid-play (S3 spec 4): only when the start hands a save over.
 	if opts.get("field_resume") is Dictionary:
 		FieldSave.apply(self, opts["field_resume"])
@@ -2266,17 +2271,24 @@ func _update_person(p: Person, delta: float) -> void:
 	var lg := grid_at(p.position)
 	var indoor := lg.indoor(cell)
 	var stove := near_stove(p.position)
-	var ctx := {"running": p.is_running_now(), "swinging": p.swing_t > 0.0, "carry_state": p.carry_state(), "cold_level": p.cold_level(), "indoor_rest": indoor and not p.moving}
-	for ev in p.body.tick(delta, ctx):
-		_on_body_event(p, ev)
+	var small_fire := not stove and near_small_fire(p.position)
 	var sheltered: bool = indoor and not building_open(lg.building_at(cell))
 	# Rain and sleet under the open sky, and sweat dressed warm at a run or at work (wear.gd).
-	var wetter: float = Wear.wet_gain(p, delta, weather.wets_clothes() and not sheltered and not stove, p.is_running_now() or p.action != "")
+	var wetter: float = Wear.wet_gain(p, delta, weather.wets_clothes() and not sheltered and not stove and not small_fire, p.is_running_now() or p.action != "")
 	if wetter > 0.0:
 		p.heat.soak(wetter)
-	p.heat.tick(delta, {"ambient_c": weather.ambient_c, "indoor": sheltered, "stove": stove, "warmth": Wear.warmth(p, p.heat.wet), "windproof": Wear.windproof(p), "moving": p.moving, "wind": 0.0 if indoor else weather.wind})
-	if weather.always_cold() and not indoor and not stove:
-		p.heat.heat = minf(p.heat.heat, 60.0)
+	# 581: S는 바깥 체감 기온과 옷으로 한 번 정한다. 실내 온도는 냉각에만 쓴다.
+	var heat_ctx: Dictionary = p.refresh_cold(weather.ambient_c, weather.wind)
+	var dark := Atmosphere.dark_share(Atmosphere.band_weights(picture_hour(), cold, side))
+	heat_ctx.merge({"indoor": sheltered, "stove": stove, "small_fire": small_fire,
+		"moving": p.moving, "resting": bool(p.body_context(sheltered)["indoor_rest"]) and p.swing_t <= 0.0,
+		"upper_floor": level_of(p.position) > 0,
+		"indoor_ratio": lerpf(BodyHeat.INDOOR_DAY, BodyHeat.INDOOR_NIGHT, dark)})
+	p.heat.tick(delta, heat_ctx)
+	var ctx: Dictionary = p.fatigue_context()
+	ctx.merge({"running": p.is_running_now(), "swinging": p.swing_t > 0.0, "indoor_rest": indoor and not p.moving})
+	for ev in p.body.tick(delta, ctx):
+		_on_body_event(p, ev)
 	p.panic = maxf(0.0, p.panic - delta * 0.08)
 	if not p.grabbers.is_empty():
 		p.grab_left -= delta
@@ -2701,6 +2713,23 @@ func _wake_frozen_near(p: Person) -> void:
 	for z in zombies.list:
 		if z["state"] == "frozen" and z["pos"].distance_to(p.position) < reach:
 			zombies.wake(z)
+
+
+## 기존 불빛 입력의 켜짐 조건을 읽는다. 배치·날씨·점등 규칙은 바꾸지 않는다.
+func near_small_fire(at: Vector3) -> bool:
+	var level := level_of(at)
+	var lg := grid_at(at)
+	var cell := FieldGrid.cell_of(at)
+	for light: Dictionary in data.get("lights", []):
+		if not NightLights.FIRES.has(String(light.get("kind", ""))) or int(light.get("level", 0)) != level:
+			continue
+		if bool(light.get("outdoor", false)) and lg.indoor(cell):
+			continue
+		if not LampLight.is_on(light, _light_minutes(), _tower_fire(), _raiders_in()):
+			continue
+		if lift(light["cell"], level).distance_to(at) <= SMALL_FIRE_CELLS:
+			return true
+	return false
 
 
 func near_stove(at: Vector3) -> bool:

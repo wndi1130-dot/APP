@@ -118,7 +118,8 @@ func test_one_new_is_dressed_as_everyone_was() -> void:
 	assert_eq([p.coat["name"], p.coat["warmth"], p.coat["windproof"], p.coat["block"], p.coat["heavy"], float(p.coat["wear"])], ["철도원 외투", 0.7, 0.5, 0.25, false, 0.0])
 	assert_true(p.hat.is_empty(), "nothing on the head")
 	assert_true(p.gloves)
-	assert_almost_eq(Wear.warmth(p, 0.0), 0.8, 0.00001, "the coat and the gloves, as the heat had them")
+	# 581 OK-9: 원값은 그대로, a^1.5 + 겹마다 0.04. 기본 8겹.
+	assert_almost_eq(Wear.warmth(p, 0.0), pow(0.7, 1.5) + pow(0.1, 1.5) + 0.32, 0.00001)
 	assert_eq(Wear.windproof(p), 0.5)
 	for part: String in ["torso", "arm_left", "arm_right"]:
 		assert_almost_eq(Wear.block(p, part), 0.25, 0.00001, "the coat holds nails as it did: " + part)
@@ -135,18 +136,22 @@ func test_one_new_is_dressed_as_everyone_was() -> void:
 func test_soaked_wool_keeps_half_its_warmth_and_cotton_little() -> void:
 	var p := Person.new()
 	p.hat = Wear.make("hood")
-	assert_almost_eq(Wear.warmth(p, 0.0), 0.85, 0.00001)
-	assert_almost_eq(Wear.warmth(p, 1.0), 0.35 + 0.01 + 0.05, 0.00001)
-	assert_almost_eq(Wear.warmth(p, 0.5), 0.525 + 0.03 + 0.075, 0.00001)
+	# 581 보온 합만 변경. 기존 wool 0.5·cotton 0.2·leather 0.6은 보존.
+	var dry := pow(0.7, 1.5) + pow(0.1, 1.5) + pow(0.05, 1.5) + 9.0 * 0.04
+	var soaked := (pow(0.7, 1.5) + pow(0.1, 1.5) + 0.08) * 0.5 + (pow(0.05, 1.5) + 0.04) * 0.2 + 5.0 * 0.04 * 0.2 + 0.04 * 0.6
+	assert_almost_eq(Wear.warmth(p, 0.0), dry, 0.00001)
+	assert_almost_eq(Wear.warmth(p, 1.0), soaked, 0.00001)
+	assert_almost_eq(Wear.warmth(p, 0.5), (dry + soaked) * 0.5, 0.00001)
 	p.free()
 
 
 func test_worn_through_keeps_half_its_warmth() -> void:
 	var p := Person.new()
 	p.coat["wear"] = 1.0
-	assert_almost_eq(Wear.warmth(p, 0.0), 0.35 + 0.1, 0.00001)
+	# 581: 새 겹 기여에도 종전 해짐 감소를 한 번만 적용한다.
+	assert_almost_eq(Wear.warmth(p, 0.0), (pow(0.7, 1.5) + 0.04) * 0.5 + pow(0.1, 1.5) + 7.0 * 0.04, 0.00001)
 	p.coat["wear"] = 0.4
-	assert_almost_eq(Wear.warmth(p, 0.0), 0.7 * 0.8 + 0.1, 0.00001)
+	assert_almost_eq(Wear.warmth(p, 0.0), (pow(0.7, 1.5) + 0.04) * 0.8 + pow(0.1, 1.5) + 7.0 * 0.04, 0.00001)
 	p.free()
 
 
@@ -169,7 +174,8 @@ func test_a_heavy_coat_goes_on_over_the_jacket() -> void:
 	assert_true(game.ground_items.filter(func(g: Dictionary) -> bool: return g.has("garment")).is_empty(), "nothing put down")
 	assert_almost_eq(Wear.block(p, "arm_left", true), GrabRules.HEAVY_COAT_BLOCK, 0.0001, "it stops bites")
 	assert_almost_eq(Wear.block(p, "torso"), 1.0 - 0.5 * (1.0 - 0.25 * 0.6), 0.0001, "both layers in turn")
-	assert_almost_eq(Wear.warmth(p, 0.0), 0.9 + 0.7 * 0.8 + 0.1, 0.0001, "warmer, past what the heat takes")
+	# 581 OK-9: 1.2에서 자르지 않는 합, 겉옷과 재킷은 각각 한 겹.
+	assert_almost_eq(Wear.warmth(p, 0.0), pow(0.9, 1.5) + 0.04 + (pow(0.7, 1.5) + 0.04) * 0.8 + pow(0.1, 1.5) + 7.0 * 0.04, 0.0001)
 	assert_almost_eq(Wear.windproof(p), 0.7, 0.0001, "the outer one stops the wind")
 	assert_almost_eq(Wear.extra_weight(p), 3.0 * Wear.WORN_WEIGHT_SHARE, 0.0001, "and heavier")
 	assert_almost_eq(p.weight() - load_before, Wear.extra_weight(p), 0.0001, "on the load")
@@ -300,7 +306,8 @@ func test_the_head_and_the_hands_have_their_own_motions() -> void:
 	assert_almost_eq(p.action_total, 1.4, 0.0001)
 	_finish(game, p)
 	assert_eq(String(p.hat["id"]), "hat_knit")
-	assert_almost_eq(Wear.warmth(p, 0.0), 0.9, 0.00001)
+	# 581: 털 모자의 원보온 0.1도 a^1.5+0.04로 합산한다.
+	assert_almost_eq(Wear.warmth(p, 0.0), pow(0.7, 1.5) + 2.0 * pow(0.1, 1.5) + 9.0 * 0.04, 0.00001)
 	game.actions.undress(p, "hands")
 	assert_almost_eq(p.action_total, 1.8, 0.0001)
 	_finish(game, p)

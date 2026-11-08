@@ -37,7 +37,8 @@ func test_soaked_clothes_add_weight_but_do_not_lower_capacity() -> void:
 	p.heat.soak(1.0)
 	assert_almost_eq(p.weight(), 1.0, 0.00001)
 	assert_eq(p.carry_limit(), limit)
-	assert_eq(p.cold_level(), 1)
+	# 581: 젖음은 손실에만 작용하고 H=100의 단계를 즉시 올리지 않는다.
+	assert_eq(p.cold_level(), 0)
 	p.heat.soak(-1.0)
 	assert_eq(p.cold_level(), 0)
 	p.free()
@@ -62,7 +63,8 @@ func test_context_wetness_persists_and_dries_after_exposure() -> void:
 	h.tick(10.0, OUTSIDE)
 	assert_almost_eq(h.wet, 0.98, 0.00001)
 	h.tick(10.0, {"stove": true})
-	assert_almost_eq(h.wet, 0.78, 0.00001)
+	# 581 OK-9: 불 곁 12.5%/분.
+	assert_almost_eq(h.wet, 0.98 - 0.125 / 6.0, 0.00001)
 
 
 func test_wet_loss_uses_a_clamped_ratio() -> void:
@@ -88,10 +90,11 @@ func test_windproof_movement_and_ambient_keep_their_original_effects() -> void:
 	assert_eq(Heat.loss_rate(windy, 0.0), 0.0)
 
 
-func test_field_cold_stays_at_one_tier() -> void:
+func test_field_cold_reaches_three_tiers() -> void:
 	var p := Person.new()
 	p.heat.heat = 0.0
-	assert_eq(p.cold_level(), 1)
+	# 573/581: 현장 추위의 상한은 3단계다.
+	assert_eq(p.cold_level(), 3)
 	p.free()
 
 

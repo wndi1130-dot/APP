@@ -1,4 +1,12 @@
 extends RefCounted
+const ColdHeat = preload("res://game/sim/body_heat.gd")
+# 573/581, 설계 4.1. 손일만 시간 단위, 장전은 표의 속도로 S를 섞는다.
+const COLD_MOVE := [1.0, 1.0, 0.88, 0.65]
+const COLD_HAND_TIME := [1.0, 1.0, 1.0 / 0.90, 1.0 / 0.72]
+const COLD_RELOAD := [1.0, 1.0, 0.90, 0.72]
+const COLD_SWAP := [1.0, 1.0, 1.0, 0.90]
+const COLD_HIT := [1.0, 1.0, 0.80, 0.64]
+const COLD_AIM := [1.0, 1.0, 1.10, 1.25]
 # One person's body in the field (body_injury 4, 4.2, 4.5, 4.6). Times are field seconds.
 # The wound list is the source of truth; bleed, arm_fracture, leg_fracture, splinted and
 # bite_part are read from it (the first four also accept writes, kept for old callers and tests).
@@ -35,7 +43,6 @@ const SEEP_BLOOD := 0.4          # a heavy wound with a plain bandage seeps on a
 
 const RUN_FATIGUE := Stamina.RUN_FATIGUE
 const OVERLOAD_FATIGUE := Stamina.OVERLOAD_FATIGUE
-const COLD_FATIGUE := Stamina.COLD_FATIGUE
 const REST_RECOVER := Stamina.REST_RECOVER
 const BREATH_RUN := Stamina.BREATH_RUN
 const BREATH_REST := Stamina.BREATH_REST
@@ -793,7 +800,6 @@ func lost_limb(group: String) -> bool:
 
 func multipliers(ctx: Dictionary) -> Dictionary:
 	var carry: int = int(ctx.get("carry_state", 0))
-	var cold: int = int(ctx.get("cold_level", 0))
 	var strong: bool = int(ctx.get("strength", 5)) >= 7
 	var m: Dictionary = {
 		"move": 1.0, "swing": 1.0, "aim_min": 1.0, "reload": 1.0,
@@ -880,24 +886,15 @@ func multipliers(ctx: Dictionary) -> Dictionary:
 	if festering_on("torso") or festering_on("head_neck"):
 		_mul(m, "swing", FESTER_MULT)
 		_mul(m, "melee_hit", 0.85)
-	# Cold: 추움 row from level 1, hypothermia rows stack on top
-	if cold >= 1:
-		_mul(m, "move", 0.95)
-		_mul(m, "swing", 0.95)
-		_mul(m, "reload", 0.9)
-		_mul(m, "hands", 0.9)
-		_mul(m, "melee_hit", 0.8 if cold == 1 else 0.64)
-	if cold == 2:
-		_mul(m, "aim_min", AIM_UP)
-		_mul(m, "reload", 0.8)
-		_mul(m, "swap", 0.9)
-		_mul(m, "hands", 0.8)
-	elif cold >= 3:
-		_mul(m, "move", 0.85)
-		_mul(m, "aim_min", AIM_UP)
-		_mul(m, "reload", 0.6)
-		_mul(m, "swap", 0.7)
-		_mul(m, "hands", 0.6)
+	# 581: 충분하면 1, 조금이면 증감분 절반. B5·B7을 다시 곱하지 않는다.
+	_mul(m, "move", ColdHeat.cold_factor(ctx, COLD_MOVE))
+	_mul(m, "swing", ColdHeat.cold_factor(ctx, COLD_MOVE))
+	var cold_hand_speed := 1.0 / ColdHeat.cold_factor(ctx, COLD_HAND_TIME)
+	_mul(m, "reload", ColdHeat.cold_factor(ctx, COLD_RELOAD))
+	_mul(m, "hands", cold_hand_speed)
+	_mul(m, "swap", ColdHeat.cold_factor(ctx, COLD_SWAP))
+	_mul(m, "melee_hit", ColdHeat.cold_factor(ctx, COLD_HIT))
+	_mul(m, "aim_min", ColdHeat.cold_factor(ctx, COLD_AIM))
 	if bool(ctx.get("gloves", false)):
 		_mul(m, "reload", 0.9)
 		_mul(m, "swap", 0.9)

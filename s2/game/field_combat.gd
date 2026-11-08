@@ -677,7 +677,7 @@ func _swing_empty(p) -> void:
 	var d: Dictionary = W.get_data(wid)
 	var m: Dictionary = p.mults()
 	p.swing_t = float(d["swing"]) / float(m["swing"])
-	p.body.add_fatigue(float(d["fatigue"]) * BodyState.fatigue_mult({"carry_state": p.carry_state(), "cold_level": p.cold_level()}))
+	p.body.add_fatigue(float(d["fatigue"]) * BodyState.fatigue_mult(p.fatigue_context()))
 	var lg = game.grid_at(p.position)
 	var fwd := Vector3(sin(p.facing), 0, cos(p.facing))
 	var reach: float = melee_range(p)
@@ -848,7 +848,7 @@ func swing(p, z: Dictionary) -> void:
 		q_b = float(HitFeel.blow_power(float(d.get("weight", 0.0)), int(p.skills.get("strength", 5)), HitFeel.body_melee(p.body, p.mult_ctx()), p.body.breath_locked, behind(z, p.position), counter_b and hit_push, _edge_of(p), "swing")["q"])
 	var m: Dictionary = p.mults()
 	p.swing_t = float(d["swing"]) / float(m["swing"])
-	p.body.add_fatigue(float(d["fatigue"]) * BodyState.fatigue_mult({"carry_state": p.carry_state(), "cold_level": p.cold_level()}))
+	p.body.add_fatigue(float(d["fatigue"]) * BodyState.fatigue_mult(p.fatigue_context()))
 	var edge := _edge_of(p)   # as the blow lands, before it wears the weapon (struck)
 	_wear(p, WR.melee_wear(wid, String(p.weapon()["quality"]), int(p.skills["melee"])))
 	# Read before the blow's own sound: a quiet sound turns the body toward it

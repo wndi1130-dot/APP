@@ -44,6 +44,8 @@ var hunger_level: int = 0
 var sore_level: int = 0
 var body := BodyState.new()
 var heat := BodyHeat.new()
+## 581 파생값. 현장 몸 틱·복원 뒤에 계산하며 저장하지 않는다.
+var cold_severity: float = 0.0
 var aim := AimModel.new()
 var hands: Array = []                  # [{id, quality, condition, loaded}], index 0 = in hand
 var bag: String = "pack"
@@ -262,10 +264,28 @@ func load_lets_run() -> bool:
 	return sled_id == 0 and carry_state() < 2 and not Carry.has_big(items)
 
 
-## S2 keeps only the '추움' tier (on/off, s2_station 2.4 after the 2026-10-07
-## review). Hypothermia tiers wait for S3.
+## 573/581: 몸 단계는 heat 하나가 정하고 body 값은 표시 캐시다.
 func cold_level() -> int:
-	return 1 if heat.wet > BodyHeat.WET_COLD_THRESHOLD else mini(heat.level(), 1)
+	var stage := heat.level()
+	body.cold_level = stage
+	return stage
+
+
+## 파생값은 저장하지 않는다. 현장 몸 틱과 옷·날씨 복원이 끝난 곳에서 갱신한다.
+func refresh_cold(ambient: float, wind: float) -> Dictionary:
+	var ctx: Dictionary = Wear.heat_inputs(self)
+	ctx["ambient_c"] = ambient
+	ctx["wind"] = wind
+	var prepared: Dictionary = BodyHeat.preparation(ctx, heat.wet)
+	cold_severity = float(prepared["severity"])
+	ctx["cold_severity"] = cold_severity
+	cold_level()
+	return ctx
+
+
+## 근접 공격의 두 지침 호출·몸 틱·몸 배수가 같은 입력을 받는다.
+func fatigue_context() -> Dictionary:
+	return {"carry_state": carry_state(), "cold_level": cold_level(), "cold_severity": cold_severity}
 
 
 ## A close kill splashes the coat; three within a minute soak it: the body
@@ -295,8 +315,10 @@ func smell_mult() -> float:
 
 
 func mult_ctx() -> Dictionary:
-	return {"carry_state": carry_state(), "cold_level": cold_level(), "gloves": gloves, "heavy_coat": Wear.heavy(self), "barefoot": Wear.barefoot(self), "panic": panic > 0.6, "strength": int(skills["strength"]),
-			"hunger_level": hunger_level, "sore_level": sore_level}
+	var ctx := fatigue_context()
+	ctx.merge({"gloves": gloves, "heavy_coat": Wear.heavy(self), "barefoot": Wear.barefoot(self), "panic": panic > 0.6, "strength": int(skills["strength"]),
+		"hunger_level": hunger_level, "sore_level": sore_level})
+	return ctx
 
 
 func mults() -> Dictionary:
@@ -305,10 +327,11 @@ func mults() -> Dictionary:
 
 ## The field loop can pass this complete movement/work context to the body.
 func body_context(indoor: bool = false) -> Dictionary:
-	return {"running": is_running_now(), "moving": moving, "swinging": swing_t > 0.0,
+	var ctx := fatigue_context()
+	ctx.merge({"running": is_running_now(), "moving": moving, "swinging": swing_t > 0.0,
 		"working": action != "" or climbing, "crouched": crouched,
-		"carry_state": carry_state(), "cold_level": cold_level(),
-		"indoor_rest": indoor and not moving and action == "" and grabbers.is_empty() and fallen_t <= 0.0}
+		"indoor_rest": indoor and not moving and action == "" and grabbers.is_empty() and fallen_t <= 0.0})
+	return ctx
 
 
 func speed(floor_kind: int) -> float:

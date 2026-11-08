@@ -6,6 +6,35 @@ const IDLE := {"running": false, "swinging": false, "carry_state": 0, "cold_leve
 const RUN := {"running": true, "swinging": false, "carry_state": 0, "cold_level": 0, "indoor_rest": false}
 
 
+func test_581_cold_table_applies_severity_once_and_blends_hand_time() -> void:
+	var b := Body.new()
+	var keys := ["move", "swing", "hands", "reload", "swap", "melee_hit", "aim_min"]
+	var rows := [[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+		[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+		[0.88, 0.88, 0.90, 0.90, 1.0, 0.80, 1.10],
+		[0.65, 0.65, 0.72, 0.72, 0.90, 0.64, 1.25]]
+	for stage in 4:
+		for severity in [0.0, 0.5, 1.0]:
+			var m: Dictionary = b.multipliers({"cold_level": stage, "cold_severity": severity})
+			for i in keys.size():
+				var full: float = rows[stage][i]
+				var expected: float = 1.0 / (1.0 + severity * (1.0 / full - 1.0)) if keys[i] == "hands" else 1.0 + severity * (full - 1.0)
+				assert_almost_eq(float(m[keys[i]]), expected, 0.0000001, "%s 단계 %s S=%s" % [keys[i], stage, severity])
+	var half: Dictionary = b.multipliers({"cold_level": 3, "cold_severity": 0.5})
+	assert_almost_eq(float(half["move"]), 0.825, 0.0000001)
+	assert_almost_eq(1.0 / float(half["hands"]), 1.194444444444, 0.0000001)
+	assert_almost_eq(float(half["hands"]), 0.837209302326, 0.0000001)
+
+
+func test_581_missing_severity_is_neutral_and_gear_still_applies() -> void:
+	var b := Body.new()
+	assert_eq(b.multipliers({"cold_level": 3}), b.multipliers({"cold_level": 0}))
+	var gear := {"cold_level": 3, "cold_severity": 0.0, "gloves": true, "heavy_coat": true}
+	var m: Dictionary = b.multipliers(gear)
+	assert_almost_eq(float(m["move"]), 0.85, 0.0000001)
+	assert_almost_eq(float(m["hands"]), 0.9, 0.0000001)
+
+
 func _rng(s: int) -> RandomNumberGenerator:
 	var r := RandomNumberGenerator.new()
 	r.seed = s
@@ -219,7 +248,9 @@ func test_running_fatigue_and_multipliers() -> void:
 	var c := Body.new()
 	var heavy := RUN.duplicate()
 	heavy["carry_state"] = 2
-	heavy["cold_level"] = 1
+	# 581: 1단계는 추가 소모 없음. 1.25는 크게 모자란 2단계다.
+	heavy["cold_level"] = 2
+	heavy["cold_severity"] = 1.0
 	_ticks(c, 50.0, heavy)
 	assert_almost_eq(c.exhaustion, 0.004 * 50.0 * 1.6 * 1.25, 0.0001)
 	assert_almost_eq(Body.fatigue_mult({"carry_state": 1, "cold_level": 0}), 1.0, 0.0001)
@@ -356,18 +387,19 @@ func test_multipliers_injuries() -> void:
 	assert_almost_eq(b.multipliers({})["move"], 0.25, 0.0001)
 
 
-func test_multipliers_cold_stacks_and_gear() -> void:
+func test_multipliers_cold_table_and_gear() -> void:
 	var b := Body.new()
-	var c1: Dictionary = b.multipliers({"cold_level": 1})
-	assert_almost_eq(c1["move"], 0.95, 0.0001)
-	assert_almost_eq(c1["reload"], 0.9, 0.0001)
+	# 581 설계 4.1: 단계별 표 하나, S는 한 번만 적용.
+	var c1: Dictionary = b.multipliers({"cold_level": 1, "cold_severity": 1.0})
+	assert_almost_eq(c1["move"], 1.0, 0.0001)
+	assert_almost_eq(c1["reload"], 1.0, 0.0001)
 	assert_eq(c1["aim_min"], 1.0)
-	var c2: Dictionary = b.multipliers({"cold_level": 2})
-	assert_almost_eq(c2["aim_min"], 1.4, 0.0001)
-	assert_almost_eq(c2["reload"], 0.72, 0.0001)
-	var c3: Dictionary = b.multipliers({"cold_level": 3})
-	assert_almost_eq(c3["move"], 0.95 * 0.85, 0.0001)
-	assert_almost_eq(c3["reload"], 0.54, 0.0001)
+	var c2: Dictionary = b.multipliers({"cold_level": 2, "cold_severity": 1.0})
+	assert_almost_eq(c2["aim_min"], 1.1, 0.0001)
+	assert_almost_eq(c2["reload"], 0.9, 0.0001)
+	var c3: Dictionary = b.multipliers({"cold_level": 3, "cold_severity": 1.0})
+	assert_almost_eq(c3["move"], 0.65, 0.0001)
+	assert_almost_eq(c3["reload"], 0.72, 0.0001)
 	assert_true(c3["hands"] <= c2["hands"])
 	var g: Dictionary = b.multipliers({"gloves": true, "heavy_coat": true})
 	assert_almost_eq(g["reload"], 0.9, 0.0001)
@@ -384,7 +416,8 @@ func test_multipliers_floor_and_cap() -> void:
 	b.bleed = 2
 	b.exhaustion = 0.9
 	b.leg_fracture = true
-	var m: Dictionary = b.multipliers({"cold_level": 3, "gloves": true, "panic": true, "heavy_coat": true, "carry_state": 2})
+	# 581: 기존 바닥·상한 시험은 S=1을 명시해 유지한다.
+	var m: Dictionary = b.multipliers({"cold_level": 3, "cold_severity": 1.0, "gloves": true, "panic": true, "heavy_coat": true, "carry_state": 2})
 	for k: String in ["swing", "reload", "swap", "hands", "shove_window"]:
 		assert_eq(m[k], 0.5, k)
 	assert_eq(m["move"], 0.25)
@@ -459,8 +492,9 @@ func test_the_state_of_the_hand_takes_from_how_well_a_blow_lands() -> void:
 	assert_almost_eq(float(b.multipliers({"strength": 7})["melee_hit"]), 0.85, 0.0001, "strength halves what tiredness takes")
 	b.exhaustion = 0.9
 	assert_almost_eq(float(b.multipliers({})["melee_hit"]), 0.4, 0.0001)
-	assert_almost_eq(float(b.multipliers({"cold_level": 1})["melee_hit"]), 0.32, 0.0001)
-	assert_eq(float(b.multipliers({"cold_level": 2, "carry_state": 2, "heavy_coat": true, "hunger_level": 2})["melee_hit"]), b.MELEE_HIT_FLOOR, "never below the floor")
+	# 581: 맞힘 0.8은 2단계, 0.64는 3단계의 S=1 값이다.
+	assert_almost_eq(float(b.multipliers({"cold_level": 2, "cold_severity": 1.0})["melee_hit"]), 0.32, 0.0001)
+	assert_eq(float(b.multipliers({"cold_level": 3, "cold_severity": 1.0, "carry_state": 2, "heavy_coat": true, "hunger_level": 2})["melee_hit"]), b.MELEE_HIT_FLOOR, "never below the floor")
 	assert_eq(float(b.multipliers({})["swing"]), 0.75, "the speed of the swing keeps its own floor of a half")
 	# Hunger and sore muscles: the holes are there, the train fills them later.
 	var hale = Body.new()
