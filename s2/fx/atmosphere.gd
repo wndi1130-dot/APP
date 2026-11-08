@@ -318,7 +318,11 @@ const WEATHER: Dictionary = {
 	"fog": {"cloud": 0.85, "sun": 0.45, "fill": 1.2, "veil": 0.85, "veil_color": Color(0.64, 0.65, 0.66), "haze": 0.9, "fall": 0.0},
 	"snow": {"cloud": 0.92, "sun": 0.42, "fill": 1.2, "veil": 0.82, "veil_color": Color(0.58, 0.61, 0.66), "haze": 0.6, "fall": 0.55},
 	"blizzard": {"cloud": 1.0, "sun": 0.16, "fill": 0.95, "veil": 0.93, "veil_color": Color(0.70, 0.73, 0.77), "haze": 0.95, "fall": 1.0},
-	"sleet": {"cloud": 0.96, "sun": 0.32, "fill": 1.15, "veil": 0.86, "veil_color": Color(0.44, 0.46, 0.48), "haze": 0.55, "fall": 0.6},
+	# A sleet stop's dusk (decision 470 line V 0.25, the first stop's view on
+	# 2026-11-08): V 0.248 at fill 1.15, 0.265 at 1.30 (a 1.4 C sleet stop 0.239 ->
+	# 0.254), under the rain's 1.45 (0.267) so a sleet dusk is not the lighter one.
+	# By day the closed sky's give-back sets the light; the night is the band's.
+	"sleet": {"cloud": 0.96, "sun": 0.32, "fill": 1.3, "veil": 0.86, "veil_color": Color(0.44, 0.46, 0.48), "haze": 0.55, "fall": 0.6},
 	# Rain is the first stop's weather (late autumn +6 C): the fill makes up at dusk
 	# and night what the wet ground and models take (by day the closed sky's give-back
 	# sets the light), and the veil a grey near the overcast's (decision 470: dusk V

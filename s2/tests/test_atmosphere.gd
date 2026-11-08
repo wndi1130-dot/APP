@@ -963,3 +963,22 @@ func test_region_look_normalises_names_and_returns_an_independent_copy() -> void
 	alias["haze"] = 1.0
 	assert_eq_deep(Atmosphere.region_look("K11"), expected)
 	assert_eq_deep(Atmosphere.region_look("region_11"), expected)
+
+
+func test_a_sleet_dusk_keeps_over_the_470_dusk_line_and_under_a_rain_dusk() -> void:
+	# Decision 470 dusk line V 0.25 at the first stop's view (2026-11-08): a sleet
+	# stop's dusk was V 0.248 at fill 1.15 and 0.265 at 1.30, a 1.4 C sleet stop's
+	# 0.239 and 0.254; the rain stop's 0.267 at its 1.45. Either side of the 1.5 C
+	# line (drawn_kinds) a sleet dusk is no lighter than a rain dusk.
+	var sleet: Dictionary = Atmosphere.WEATHER["sleet"]
+	var rain: Dictionary = Atmosphere.WEATHER["rain"]
+	assert_gte(float(sleet["fill"]), 1.3, "sleet fill")
+	assert_lte(float(sleet["fill"]), float(rain["fill"]), "a sleet dusk is not the lighter one")
+	var dusk_hour := Atmosphere.sun_times(0.35).y - 0.4
+	var at_dusk: Dictionary = Atmosphere.look(dusk_hour, ["sleet"], "K1", 0.35, {"temp_c": 0.5})
+	assert_eq(at_dusk["kinds"], ["sleet"], "drawn as sleet at 0.5 C")
+	assert_almost_eq(float(at_dusk["weights"]["night"]), 0.0, 0.001, "sunset - 0.4 h has no night in it")
+	var band := float(Atmosphere.BANDS["dusk"]["ambient_energy"]) * float(at_dusk["weights"]["dusk"]) \
+		+ float(Atmosphere.BANDS["day"]["ambient_energy"]) * float(at_dusk["weights"]["day"])
+	# 0.46 x 1.30 = 0.598 at the first stop's sleet dusk (0.529 at 1.15).
+	assert_gte(float(at_dusk["ambient_energy"]), band * 1.28, "the sleet dusk takes its fill")
