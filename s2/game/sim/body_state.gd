@@ -43,7 +43,6 @@ const SEEP_BLOOD := 0.4          # a heavy wound with a plain bandage seeps on a
 
 const RUN_FATIGUE := Stamina.RUN_FATIGUE
 const OVERLOAD_FATIGUE := Stamina.OVERLOAD_FATIGUE
-const COLD_FATIGUE := Stamina.COLD_FATIGUE
 const REST_RECOVER := Stamina.REST_RECOVER
 const BREATH_RUN := Stamina.BREATH_RUN
 const BREATH_REST := Stamina.BREATH_REST

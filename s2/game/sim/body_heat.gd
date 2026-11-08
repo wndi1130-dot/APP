@@ -37,6 +37,7 @@ const UPPER_FLOOR_SHARE := 0.85
 const DRY_STOVE := 0.125 / 60.0
 const DRY_SLOW := 0.06 / 60.0 # 실내 6%/분, 바깥의 종전 느린 마름도 유지.
 const FIRE_SECONDS := 60.0
+const Carry = preload("res://game/sim/carry.gd")
 const FIRE_MAX := 3
 const FIRE_CUT := 0.2
 # 581 OK-2, 설계 3.3. 젖은 보호 장갑은 0.3에 0.7을 곱하지 않는다.
@@ -300,7 +301,14 @@ static func hand_warmth(risk: float) -> float:
 	return MAX_HEAT - clampf(risk, 0.0, MAX_HEAT)
 
 
-static func advance_hand_risk(risk: float, seconds: float, ctx: Dictionary, wet_now: float) -> float:
+## Gloves count as wet from the game's existing soaked line (Carry.SOAKED_THRESHOLD, where wet clothes
+## gain weight) until 3-1-18 sets wet stages. Sweat stops below it (Wear.SWEAT_MOST), so only rain or
+## sleet soaks them. At the line itself a body that is drying is already on its way to dry gloves.
+static func gloves_wet(wet_now: float, drying: bool = false) -> bool:
+	return wet_now > Carry.SOAKED_THRESHOLD or (wet_now >= Carry.SOAKED_THRESHOLD and not drying)
+
+
+static func advance_hand_risk(risk: float, seconds: float, ctx: Dictionary, wet_now: float, drying: bool = false) -> float:
 	if not is_finite(seconds) or seconds <= 0.0 or not _context_ok(ctx) or not is_finite(risk) or not is_finite(wet_now):
 		return risk
 	var rate := 0.0
@@ -313,7 +321,7 @@ static func advance_hand_risk(risk: float, seconds: float, ctx: Dictionary, wet_
 	elif not bool(ctx.get("indoor", false)) and not bool(ctx.get("stove", false)) and not bool(ctx.get("small_fire", false)) and float(ctx.get("ambient_c", REF_AMBIENT)) < 0.0:
 		rate = HAND_RISE
 		if float(ctx.get("glove_warmth", 0.0)) >= PROTECTIVE_GLOVE:
-			rate *= GLOVE_WET_FACTOR if wet_now > 0.0 else GLOVE_DRY_FACTOR
+			rate *= GLOVE_WET_FACTOR if gloves_wet(wet_now, drying) else GLOVE_DRY_FACTOR
 	return clampf(risk + rate * seconds, 0.0, MAX_HEAT)
 
 
@@ -387,7 +395,8 @@ static func advance(saved: Dictionary, delta: float, ctx: Dictionary) -> Diction
 		var seconds := remaining
 		var wet_end := -1.0
 		if drying > 0.0:
-			var target_w := WET_RISK_AT if w > WET_RISK_AT else 0.0
+			# Split where a rule changes: the wet risk line, the wet glove line, dry.
+			var target_w := WET_RISK_AT if w > WET_RISK_AT else (Carry.SOAKED_THRESHOLD if w > Carry.SOAKED_THRESHOLD else 0.0)
 			var wet_time := (w - target_w) / drying
 			if wet_time <= seconds:
 				seconds = wet_time
@@ -415,7 +424,7 @@ static func advance(saved: Dictionary, delta: float, ctx: Dictionary) -> Diction
 		if wet_end >= 0.0 and seconds < (w - wet_end) / drying:
 			wet_end = -1.0
 		_exposure(state, stage, w, drying, seconds, severity(ctx))
-		state["hand_risk"] = advance_hand_risk(float(state["hand_risk"]), seconds, ctx, w)
+		state["hand_risk"] = advance_hand_risk(float(state["hand_risk"]), seconds, ctx, w, drying > 0.0)
 		state["heat"] = recovery_heat(h, gain, seconds) if gain > 0.0 else maxf(0.0, h - _cooling(shape, w, drying, seconds, residue))
 		if reached:
 			state["heat"] = target_h

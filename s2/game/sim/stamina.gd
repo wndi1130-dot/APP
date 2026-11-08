@@ -5,7 +5,6 @@ const Heat = preload("res://game/sim/body_heat.gd")
 
 const RUN_FATIGUE := 0.004
 const OVERLOAD_FATIGUE := 1.6
-const COLD_FATIGUE := 1.25
 # 573/581, 설계 4.1·4.2 B7. 단계는 중복 곱하지 않고 S는 한 번만 섞는다.
 const COLD_FATIGUE_BY_STAGE := [1.0, 1.0, 1.25, 1.80]
 const COLD_BREATH_BY_STAGE := [1.0, 1.0, 1.10, 1.15]

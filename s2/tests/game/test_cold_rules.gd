@@ -178,6 +178,33 @@ func test_hand_risk_uses_one_glove_factor_and_explicit_recovery() -> void:
 		assert_almost_eq(float(_heat("advance_hand_risk", [50.0, 60.0, ctx, 0.0])), row[1], 0.000001)
 
 
+## Review faad2ee6 L1 (coordinator 11-08): gloves count as wet only from the soaked line
+## (Carry.SOAKED_THRESHOLD 0.5), so sweat (which stops at 0.4) does not take their protection away.
+func test_wet_gloves_start_at_the_soaked_line() -> void:
+	var glove := {"ambient_c": -15.0, "glove_warmth": 0.3}
+	for row in [[0.004, 2.4], [0.4, 2.4], [0.49, 2.4], [0.5, 5.6], [0.8, 5.6]]:
+		var next: Variant = _heat("advance_hand_risk", [0.0, 60.0, glove, row[0]])
+		if next == null:
+			return
+		assert_almost_eq(float(next), row[1], 0.000001, "젖음 %s" % str(row[0]))
+
+
+## A long tick that dries through the soaked line counts wet gloves only until the line.
+func test_drying_through_the_soaked_line_splits_the_glove_rate() -> void:
+	var ctx := {"ambient_c": -15.0, "glove_warmth": 0.3, "warmth": 1.0}
+	var whole := Heat.new()
+	whole.wet = 0.6
+	whole.tick(120.0, ctx)
+	var steps := Heat.new()
+	steps.wet = 0.6
+	for i in 120:
+		steps.tick(1.0, ctx)
+	# 0.6 -> 0.5 drying at 6%/min takes 100 s at x0.7, then 20 s at x0.3.
+	var expected := 100.0 * Heat.HAND_RISE * 0.7 + 20.0 * Heat.HAND_RISE * 0.3
+	assert_almost_eq(float(whole.get("hand_risk")), expected, 0.0001)
+	assert_almost_eq(float(steps.get("hand_risk")), float(whole.get("hand_risk")), 0.0001)
+
+
 func test_fire_residue_charges_decays_and_preserves_partial_clocks() -> void:
 	var h := Heat.new()
 	h.tick(180.0, {"stove": true})
