@@ -77,6 +77,7 @@ static func add(original: Dictionary, widths: Array[int] = [], inset: int = 0) -
 	var look: Dictionary = RegionLooks.of(String(original.get("region_band", "")), String(original.get("place_kind", "")))
 	var lot_step: int = int(look.get("lot_step", LOT_STEP))
 	var old: FieldGrid = original["grid"]
+	var legacy_owned: bool = _legacy_entry_exit(original)
 	var inner := Rect2i(left, top, old.width, old.height)
 	var data := MapShift.grow(original, left, top, right, bottom, false)
 	var g: FieldGrid = data["grid"]
@@ -247,6 +248,8 @@ static func add(original: Dictionary, widths: Array[int] = [], inset: int = 0) -
 	data["map_ring"] = {"width": width, "sides": edges, "inner": inner, "seed": seed_value,
 		"buildings": ring["buildings"].size(), "target": target, "roads": roads,
 		"fields": fields, "containers": ring["containers"].keys(), "rooms": ring["room_stats"]}
+	# 옛 입구 겹침으로 정한 출구의 출처 표시는 finish_flee_exit가 남긴다.
+	finish_flee_exit(data, inner, legacy_owned, true)
 	return data
 
 
@@ -400,32 +403,249 @@ static func _item_id(it: Variant) -> String:
 
 ## The dead still come from beyond the map: a ground entry on the old border moves
 ## straight out to the new edge. No lot, fence or tree stands on the outermost row, so
-## the dead walk in round the yards. The flee exit goes with it.
+## the dead walk in round the yards. An owned flee exit on the old border uses the same
+## projection after all ground and walking data are finished; one the map set further in
+## stays where the ring moved it (finish_flee_exit).
 static func _move_entries_out(data: Dictionary, inner: Rect2i) -> void:
 	var g: FieldGrid = data["grid"]
-	var moved := {}
 	for id in data.get("entries", {}):
 		if data.get("manholes", {}).has(id) or int(data.get("entry_levels", {}).get(id, 0)) != 0:
 			continue
 		var cells: Array = data["entries"][id]
 		for i in range(cells.size()):
 			var c: Vector2i = cells[i]
-			var out := c
-			if c.x == inner.position.x:
-				out = Vector2i(0, c.y)
-			elif c.x == inner.end.x - 1:
-				out = Vector2i(g.width - 1, c.y)
-			elif c.y == inner.position.y:
-				out = Vector2i(c.x, 0)
-			elif c.y == inner.end.y - 1:
-				out = Vector2i(c.x, g.height - 1)
-			if out == c:
-				continue
-			moved[c] = out
-			cells[i] = out
+			cells[i] = _outer_cell(g, c, inner)
+
+
+## 출처가 없는 옛 자료에서만, 실제로 옮길 지상 입구와 겹친 출구를 보존한다.
+## 원본 좌표로 판정한다. add는 이 값을 finish_flee_exit에 넘기고, 출처 표시(flee_exit_set)는
+## finish_flee_exit가 그 출구를 실제로 정했을 때만 남긴다.
+static func _legacy_entry_exit(data: Dictionary) -> bool:
+	if data.has("flee_exit_set"):
+		return false
+	var g: FieldGrid = data.get("grid")
+	var cell: Variant = data.get("anchors", {}).get("flee_exit")
+	if g == null or not cell is Vector2i or not _on_edge(g, cell):
+		return false
+	for id in data.get("entries", {}):
+		if data.get("manholes", {}).has(id) or int(data.get("entry_levels", {}).get(id, 0)) != 0:
+			continue
+		if data["entries"][id].has(cell):
+			return true
+	return false
+
+
+## 숲 예외 표시 {"cell": 지킨 원래 칸, "toward": 투영하려던 바깥 칸}. 출구가 cell과 같고, cell 다음부터
+## toward 쪽 지금 지도 끝까지 여전히 막혔고, 집결지에서 닿을 때만 다음 확정이 그 칸을 그대로 둔다.
+## 다른 출구로 바뀌거나 조건이 깨지면 지운다. 조건이 깨진 표시 칸은 정한 출구여도 다시 센다(안쪽에 정한
+## 출구를 지키는 6차 갈래보다 표시가 앞선다). MapShift가 두 칸을 함께 평행이동한다.
+const FLEE_KEPT: String = "flee_exit_kept"
+
+
+## 공통 출구 확정. FieldMaps를 역으로 preload하지 않도록 격자/자료만 읽는다.
+## legacy_owned는 옛 자료의 입구 겹침과 StopGround의 값 비교 호환에만 쓴다.
+## inner는 넓히기가 방금 옛 지도를 옮겨 놓은 자리이며 넓히기마다 한 번만 넘긴다. 그 안에서 투영이 칸을
+## 옮길 때만 바깥 줄로 투영한다. 이번 넓히기가 옮기지 않은 정한 출구는 끝 줄이 아니어도 집결지에서 닿으면
+## 그대로 둔다(6차, 지도가 안쪽에 직접 정한 출구). 갈래 차례는 _owned_exit에 적었다.
+## 무인수 확정은 확정한 칸을 다시 투영하지 않아 몇 번 불러도 같다.
+## 같은 inner를 거듭 넘기는 것은 계약 밖이다(지도 끝에 닿은 inner면 두 번째가 칸을 옮길 수 있다).
+## 출처 표시 없는 자료에서 legacy_owned가 출구를 정하면 flee_exit_set=true를 남겨 뒤의 확정도 지킨다.
+## 남기는 출구는 모두 집결지의 4방향 연결 영역 안이다. 닿는 바깥 칸이 없으면 원래 값(없으면 없음)과
+## 다른 기준점을 건드리지 않고 경고만 남긴다.
+static func finish_flee_exit(data: Dictionary, inner: Rect2i = Rect2i(), legacy_owned: bool = false, walk_cache_ready: bool = false) -> void:
+	var g: FieldGrid = data.get("grid")
+	if g == null:
+		return
 	var anchors: Dictionary = data.get("anchors", {})
-	if anchors.get("flee_exit") is Vector2i and moved.has(anchors["flee_exit"]):
-		anchors["flee_exit"] = moved[anchors["flee_exit"]]
+	var cell: Variant = anchors.get("flee_exit")
+	var home: Vector2i = anchor_home(data)
+	var region: PackedByteArray = _walk_region(g, home, walk_cache_ready)
+	var decided: Dictionary = {}
+	if cell is Vector2i:
+		decided = _owned_exit(g, cell, inner, bool(data.get("flee_exit_set", legacy_owned)), data.get(FLEE_KEPT), region)
+	var chosen: Variant = decided.get("exit")
+	if not chosen is Vector2i:
+		chosen = _edge_in_region(g, home, region)
+	if not chosen is Vector2i:
+		data.erase(FLEE_KEPT)
+		push_warning("닿을 수 있는 달아날 바깥 칸이 없음: %s" % String(data.get("place_id", "<unknown>")))
+		return
+	anchors["flee_exit"] = chosen
+	data["anchors"] = anchors
+	if legacy_owned and decided.has("exit") and not data.has("flee_exit_set"):
+		data["flee_exit_set"] = true
+	if decided.has("kept"):
+		data[FLEE_KEPT] = decided["kept"]
+	else:
+		data.erase(FLEE_KEPT)
+
+
+## 순수 판정: 지도가 정한 출구와 숲 예외로 지킨 칸. {"exit": 칸[, "kept": 표시]}, 빈 사전이면 셈한 출구.
+## 입력(격자·영역·표시)은 바꾸지 않는다. 갈래 차례(6차):
+## ① 이번 넓히기가 옮긴 정한 칸(투영 != 칸): 새 바깥 칸, 줄이 끝까지 막혔으면 숲 앞의 원래 칸, 아니면 다시 셈.
+## ② 이미 지도 끝 줄인 정한 칸은 닿으면 그대로.
+## ③ 숲 표시가 이 칸을 가리키면 표시가 판정한다: 줄이 아직 막혔고 닿으면 표시와 함께 지키고, 줄이 열렸거나
+##    닿지 않으면 다시 셈(표시가 있다는 것은 앞선 넓히기가 바깥 줄로 옮기려던 칸이라는 뜻이다).
+## ④ 그 밖에 이번 넓히기가 옮기지 않은 정한 칸은 끝 줄이 아니어도 닿으면 그대로(지도가 안쪽에 직접 정한 출구,
+##    예: story_03의 숲 쪽 (5,152)). 셈한 출구(출처 거짓)는 ④를 타지 않고 최종 끝 줄에서 다시 센다.
+## 표시는 출처 있는 확정에서만 생기므로 출처 표시가 없는 옛 값 비교 자료에서도 ③으로 지킨 칸으로 본다.
+static func _owned_exit(g: FieldGrid, cell: Vector2i, inner: Rect2i, owned: bool, kept: Variant, region: PackedByteArray) -> Dictionary:
+	var projected: Vector2i = _outer_cell(g, cell, inner)
+	if owned and projected != cell:
+		# ① 넓히기가 방금 옮긴 칸: 같은 줄의 새 바깥 칸, 그 줄이 지도 끝까지 막혔으면 숲 앞의 원래 칸.
+		if _on_edge(g, projected) and _reaches(g, projected, region):
+			return {"exit": projected}
+		if _reaches(g, cell, region) and _blocked_ray(g, cell, projected):
+			# 이미 지도 끝 줄인 칸은 표시 없이 지킨다 — 다음 확정은 ② 갈래가 같은 칸을 낸다.
+			if _on_edge(g, cell):
+				return {"exit": cell}
+			return {"exit": cell, "kept": {"cell": cell, "toward": projected}}
+		return {}
+	# ② 이미 지도 끝 줄.
+	if owned and _on_edge(g, cell) and _reaches(g, cell, region):
+		return {"exit": cell}
+	# ③ 숲 표시가 이 칸의 것이면 표시 조건만 본다(열린 줄을 ④가 지키지 않게 여기서 끝낸다).
+	if kept is Dictionary and kept.get("cell") is Vector2i and kept.get("toward") is Vector2i and kept["cell"] == cell:
+		if _reaches(g, cell, region) and _blocked_ray(g, cell, kept["toward"]):
+			return {"exit": cell, "kept": kept}
+		return {}
+	# ④ 이번 넓히기가 옮기지 않은 정한 칸.
+	if owned and _reaches(g, cell, region):
+		return {"exit": cell}
+	return {}
+
+
+## 순수 판정: cell 다음 칸부터 toward 방향으로 지금 지도 끝까지(적어도 한 칸) 걸을 수 있는 칸이 없다.
+## toward는 방향만 정한다. 넓히기로 안쪽이 된 옛 바깥 칸이어도 지금 끝까지 다시 본다.
+static func _blocked_ray(g: FieldGrid, cell: Vector2i, toward: Vector2i) -> bool:
+	var delta: Vector2i = toward - cell
+	if not g.inside(cell) or delta == Vector2i.ZERO or (delta.x != 0 and delta.y != 0):
+		return false
+	var step := Vector2i(signi(delta.x), signi(delta.y))
+	var at: Vector2i = cell + step
+	if not g.inside(at):
+		return false
+	while g.inside(at):
+		if g.people_can_walk(at):
+			return false
+		at += step
+	return true
+
+
+## 걸을 수 있고 집결지 연결 영역 안인 칸. 빈 영역(시작할 칸 없음)은 아무 칸도 닿지 않는다.
+static func _reaches(g: FieldGrid, cell: Vector2i, region: PackedByteArray) -> bool:
+	return g.inside(cell) and region.size() == g.width * g.height and region[g.index(cell)] != 0 \
+		and g.people_can_walk(cell)
+
+
+static func _on_edge(g: FieldGrid, cell: Vector2i) -> bool:
+	return g.inside(cell) and (cell.x == 0 or cell.x == g.width - 1 or cell.y == 0 or cell.y == g.height - 1)
+
+
+## 망자 입구의 기존 우선순위(왼쪽, 오른쪽, 위, 아래)를 모서리에도 그대로 쓴다.
+static func _outer_cell(g: FieldGrid, cell: Vector2i, inner: Rect2i) -> Vector2i:
+	if not inner.has_point(cell):
+		return cell
+	if cell.x == inner.position.x:
+		return Vector2i(0, cell.y)
+	if cell.x == inner.end.x - 1:
+		return Vector2i(g.width - 1, cell.y)
+	if cell.y == inner.position.y:
+		return Vector2i(cell.x, 0)
+	if cell.y == inner.end.y - 1:
+		return Vector2i(cell.x, g.height - 1)
+	return cell
+
+
+## FieldMaps.anchors와 출구 확정이 같은 집결지와 동률 순서를 사용한다.
+static func anchor_home(data: Dictionary) -> Vector2i:
+	var g: FieldGrid = data["grid"]
+	var doors: Array = data.get("train_doors", {}).get("lower", [])
+	if doors.is_empty():
+		doors = data.get("train_doors", {}).get("upper", [])
+	if doors.is_empty():
+		doors = data.get("spawns", {}).get("train_door", [])
+	if doors.is_empty():
+		doors = data.get("spawns", {}).get("squad", [])
+	return doors[doors.size() / 2] if not doors.is_empty() else Vector2i(g.width / 2, g.height / 2)
+
+
+## 순수 선택: 집결지의 4방향 연결 영역에서 가장 먼 경계. 동률은 행 우선이다.
+## 막힌 집결지는 거리 제곱이 가장 작은 보행 칸(동률도 행 우선)에서 시작한다.
+## paths_ready는 최신성 보장이 아니다. 후처리 중인 호출자는 캐시 사용을 끈다.
+static func farthest_reachable_edge(g: FieldGrid, home: Vector2i, walk_cache_ready: bool = true) -> Variant:
+	return _edge_in_region(g, home, _walk_region(g, home, walk_cache_ready))
+
+
+## 순수 셈: 집결지의 4방향 보행 연결 영역(1 = 닿는 칸). 시작할 보행 칸이 없으면 빈 배열이다.
+## walk_cache_ready가 참이고 캐시가 준비됐을 때만 g.walk_people을 읽는다. 격자는 바꾸지 않는다.
+static func _walk_region(g: FieldGrid, home: Vector2i, walk_cache_ready: bool) -> PackedByteArray:
+	var region := PackedByteArray()
+	if g.width <= 0 or g.height <= 0:
+		return region
+	var count: int = g.width * g.height
+	var walk := PackedByteArray()
+	if walk_cache_ready and g.paths_ready() and g.walk_people.size() == count:
+		walk = g.walk_people
+	else:
+		walk.resize(count)
+		for i in range(count):
+			walk[i] = 1 if g.people_can_walk(Vector2i(i % g.width, i / g.width)) else 0
+	var start: int = g.index(home) if g.inside(home) else -1
+	if start < 0 or walk[start] == 0:
+		start = -1
+		var near: int = -1
+		for i in range(count):
+			if walk[i] == 0:
+				continue
+			var distance: int = (Vector2i(i % g.width, i / g.width) - home).length_squared()
+			if near < 0 or distance < near:
+				start = i
+				near = distance
+	if start < 0:
+		return region
+	region.resize(count)
+	var queue := PackedInt32Array()
+	queue.resize(count)
+	queue[0] = start
+	region[start] = 1
+	var head: int = 0
+	var tail: int = 1
+	var offsets := PackedInt32Array([-g.width, -1, 1, g.width])
+	while head < tail:
+		var at: int = queue[head]
+		head += 1
+		var x: int = at % g.width
+		for direction in range(4):
+			if (direction == 1 and x == 0) or (direction == 2 and x == g.width - 1):
+				continue
+			var next: int = at + offsets[direction]
+			if next < 0 or next >= count or region[next] != 0 or walk[next] == 0:
+				continue
+			region[next] = 1
+			queue[tail] = next
+			tail += 1
+	return region
+
+
+## 순수 선택: 연결 영역 안 바깥 줄 칸 중 집결지에서 가장 먼 칸. 번호 순으로 훑어 동률은 행 우선, 없으면 null.
+static func _edge_in_region(g: FieldGrid, home: Vector2i, region: PackedByteArray) -> Variant:
+	if region.is_empty() or region.size() != g.width * g.height:
+		return null
+	var best: int = -1
+	var far: int = -1
+	for y in range(g.height):
+		# 가운데 줄은 왼쪽·오른쪽 끝 칸만 바깥 줄이다(너비 1이면 한 칸).
+		var stride: int = 1 if y == 0 or y == g.height - 1 else maxi(1, g.width - 1)
+		for x in range(0, g.width, stride):
+			var i: int = y * g.width + x
+			if region[i] == 0:
+				continue
+			var distance: int = (Vector2i(x, y) - home).length_squared()
+			if distance > far:
+				far = distance
+				best = i
+	return Vector2i(best % g.width, best / g.width) if best >= 0 else null
 
 
 static func _paint_floor(g: FieldGrid, r: Rect2i, floor_kind: int) -> void:
